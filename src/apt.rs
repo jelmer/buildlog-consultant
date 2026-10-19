@@ -236,8 +236,10 @@ pub(crate) fn find_apt_get_update_fetch_warning(
             "^W: Failed to fetch ([^ ]+)  (.*)",
             line.trim_end_matches('\n')
         ) {
-            return Some(Failure::new(
-                SingleLineMatch::from_lines(&lines, lineno, Some("direct regex")),
+            return Some(Failure::at_line(
+                &lines,
+                lineno,
+                "direct regex",
                 Some(Box::new(AptFetchFailure {
                     url: Some(url.to_string()),
                     error: msg.to_string(),
