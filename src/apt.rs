@@ -12,6 +12,10 @@ use crate::sbuild::SectionFailure;
 use crate::{Failure, MultiLineMatch, Problem, SingleLineMatch};
 use debian_control::lossless::relations::{Entry, Relations};
 
+/// How many lines from the end of the log `find_apt_get_failure` considers
+/// when searching backward for an error marker.
+const BACKWARD_LOOK_BACK: usize = 50;
+
 /// Analyzes APT output to identify failures and their causes.
 ///
 /// This function scans APT output for common error patterns and returns the matching line(s)
@@ -24,7 +28,7 @@ use debian_control::lossless::relations::{Entry, Relations};
 /// The failure, if one was found
 pub fn find_apt_get_failure(lines: &[&str]) -> Option<Failure> {
     let mut ret = None;
-    for (lineno, line) in lines.enumerate_backward(Some(50)) {
+    for (lineno, line) in lines.enumerate_backward(Some(BACKWARD_LOOK_BACK)) {
         let line = line.trim_end_matches('\n');
         if line.starts_with("E: Failed to fetch ") {
             if let Some((_, pkg, msg)) =
