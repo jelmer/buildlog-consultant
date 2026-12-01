@@ -709,6 +709,21 @@ pub fn find_preamble_failure_description(lines: &[&str]) -> Result<Option<Failur
                 err,
             )));
         }
+        if let Some((_, patchname)) = lazy_regex::regex_captures!(
+            r"dpkg-source: info: if patch '([^']+)' is correctly applied by quilt, use 'quilt refresh' to update it",
+            line
+        ) {
+            // dpkg-source prints this hint for any failure while applying
+            // the patch, so the error line, when there is one, says more.
+            let err = Some(Box::new(PatchApplicationFailed {
+                patchname: patchname.to_string(),
+            }) as Box<dyn Problem>);
+            ret = Some(Failure::new(
+                SingleLineMatch::from_lines(lines, lineno, Some("direct regex")),
+                err,
+            ));
+            continue;
+        }
         if let Some((_, source_format, reason)) = lazy_regex::regex_captures!(
             "dpkg-source: error: can't build with source format '(.*)': (.*)",
             line
@@ -2585,6 +2600,32 @@ Line4
         assert_eq!(
             error.json(),
             serde_json::json!({"reason": "/build/foo-1.0"})
+        );
+    }
+
+    /// dpkg-source names the patch it could not apply in a hint, which is
+    /// sometimes the only line that does.
+    #[test]
+    fn test_find_preamble_failure_quilt_refresh_hint() {
+        let lines = vec![
+            "dpkg-source: info: using patch list from debian/patches/series\n",
+            "patching file foo/config/foo.service\n",
+            "Hunk #1 FAILED at 4.\n",
+            "1 out of 1 hunk FAILED\n",
+            "dpkg-source: info: the patch has fuzz which is not allowed, or is malformed\n",
+            "dpkg-source: info: if patch 'change-path.patch' is correctly applied by quilt, use 'quilt refresh' to update it\n",
+            "dpkg-source: info: if the file is present in the unpacked source, make sure it is also present in the orig tarball\n",
+            "Died at /usr/share/perl5/Dpkg/Source/Quilt.pm line 214.\n",
+            "E: Failed to package source directory /build/foo-1.0\n",
+            "brz: ERROR: The build failed.\n",
+        ];
+        let (m, error) = Failure::split(find_preamble_failure_description(&lines).unwrap());
+        assert_eq!(m.expect("match").lineno(), 6);
+        let error = error.expect("problem");
+        assert_eq!(error.kind(), "patch-application-failed");
+        assert_eq!(
+            error.json(),
+            serde_json::json!({"patchname": "change-path.patch"})
         );
     }
 
