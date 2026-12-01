@@ -693,7 +693,7 @@ pub fn find_preamble_failure_description(lines: &[&str]) -> Result<Option<Failur
             )));
         }
         if let Some((_, patchname)) = lazy_regex::regex_captures!(
-            r"dpkg-source: error: LC_ALL=C patch .* --reject-file=- < .*\/debian\/patches\/([^ ]+) subprocess returned exit status 1",
+            r"dpkg-source: error: LC_ALL=C patch .* --reject-file=- < .*\/debian\/patches\/([^ ]+) subprocess (?:returned|failed with) exit status 1",
             line
         ) {
             let err = Some(Box::new(PatchApplicationFailed {
@@ -2503,6 +2503,33 @@ Line4
         let error = error.expect("problem");
         assert_eq!(error.kind(), "patch-application-failed");
         assert_eq!(error.json(), serde_json::json!({"patchname": "foo.patch"}));
+    }
+
+    /// dpkg 1.23 says "subprocess failed with exit status", older versions
+    /// "subprocess returned exit status".
+    #[test]
+    fn test_find_preamble_failure_dpkg_source_patch_failed() {
+        for wording in ["returned", "failed with"] {
+            let error_line = format!(
+                "dpkg-source: error: LC_ALL=C patch -t -F 0 -N -p1 -u -V never -E -b -B .pc/fix-output.patch/ --reject-file=- < /build/foo-1.0/debian/patches/fix-output.patch subprocess {} exit status 1\n",
+                wording
+            );
+            let lines = vec![
+                "dpkg-source: info: applying fix-output.patch\n",
+                error_line.as_str(),
+                "patching file foo/formatting.py\n",
+                "Reversed (or previously applied) patch detected!  Skipping patch.\n",
+                "1 out of 1 hunk ignored\n",
+            ];
+            let (m, error) = Failure::split(find_preamble_failure_description(&lines).unwrap());
+            assert_eq!(m.expect("match").lineno(), 2, "{}", wording);
+            let error = error.expect("problem");
+            assert_eq!(error.kind(), "patch-application-failed", "{}", wording);
+            assert_eq!(
+                error.json(),
+                serde_json::json!({"patchname": "fix-output.patch"})
+            );
+        }
     }
 
     #[test]
