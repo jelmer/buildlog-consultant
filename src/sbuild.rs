@@ -651,13 +651,18 @@ pub fn find_preamble_failure_description(lines: &[&str]) -> Result<Option<Failur
         if let Some((_, reason)) =
             lazy_regex::regex_captures!("E: Failed to package source directory (.*)", line)
         {
-            let err = Some(Box::new(DpkgSourcePackFailed {
-                reason: reason.to_string(),
-            }) as Box<dyn Problem>);
-            return Ok(Some(Failure::new(
-                SingleLineMatch::from_lines(lines, lineno, Some("direct regex")),
-                err,
-            )));
+            // sbuild's own summary of a dpkg-source failure: only use it when
+            // none of the lines above it says what went wrong.
+            if ret.is_none() {
+                let err = Some(Box::new(DpkgSourcePackFailed {
+                    reason: reason.to_string(),
+                }) as Box<dyn Problem>);
+                ret = Some(Failure::new(
+                    SingleLineMatch::from_lines(lines, lineno, Some("direct regex")),
+                    err,
+                ));
+            }
+            continue;
         }
 
         if let Some((_, _path)) =
@@ -2530,6 +2535,57 @@ Line4
                 serde_json::json!({"patchname": "fix-output.patch"})
             );
         }
+    }
+
+    /// sbuild's "Failed to package source directory" line comes after the
+    /// dpkg-source error that says why, so it must not hide that error.
+    #[test]
+    fn test_find_preamble_failure_package_source_directory_fallback() {
+        let lines = vec![
+            "dpkg-source: info: using patch list from debian/patches/series\n",
+            "dpkg-source: error: LC_ALL=C patch -t -F 0 -N -p1 -u -V never -E -b -B .pc/update-docs.patch/ --reject-file=- < /build/foo-1.0.orig.AbCdEf/debian/patches/update-docs.patch subprocess failed with exit status 1\n",
+            "can't find file to patch at input line 23\n",
+            "Perhaps you used the wrong -p or --strip option?\n",
+            "No file to patch.  Skipping patch.\n",
+            "1 out of 1 hunk ignored\n",
+            "dpkg-source: info: the patch has fuzz which is not allowed, or is malformed\n",
+            "dpkg-source: info: if patch 'update-docs.patch' is correctly applied by quilt, use 'quilt refresh' to update it\n",
+            "dpkg-source: info: if the file is present in the unpacked source, make sure it is also present in the orig tarball\n",
+            "E: Failed to package source directory /build/foo-1.0\n",
+            "brz: ERROR: The build failed.\n",
+        ];
+        let (m, error) = Failure::split(find_preamble_failure_description(&lines).unwrap());
+        assert_eq!(m.expect("match").lineno(), 2);
+        let error = error.expect("problem");
+        assert_eq!(error.kind(), "patch-application-failed");
+        assert_eq!(
+            error.json(),
+            serde_json::json!({"patchname": "update-docs.patch"})
+        );
+
+        let lines = vec![
+            "dpkg-source: error: unwanted binary file: debian/foo/__pycache__/foo.cpython-313.pyc\n",
+            "dpkg-source: error: detected 1 unwanted binary file (add it in debian/source/include-binaries to allow its inclusion).\n",
+            "E: Failed to package source directory /build/foo-1.0\n",
+            "brz: ERROR: The build failed.\n",
+        ];
+        let (m, error) = Failure::split(find_preamble_failure_description(&lines).unwrap());
+        assert_eq!(m.expect("match").lineno(), 2);
+        assert_eq!(error.expect("problem").kind(), "unwanted-binary-files");
+
+        // On its own, the line is still reported.
+        let lines = vec![
+            "E: Failed to package source directory /build/foo-1.0\n",
+            "brz: ERROR: The build failed.\n",
+        ];
+        let (m, error) = Failure::split(find_preamble_failure_description(&lines).unwrap());
+        assert_eq!(m.expect("match").lineno(), 1);
+        let error = error.expect("problem");
+        assert_eq!(error.kind(), "dpkg-source-pack-failed");
+        assert_eq!(
+            error.json(),
+            serde_json::json!({"reason": "/build/foo-1.0"})
+        );
     }
 
     #[test]
