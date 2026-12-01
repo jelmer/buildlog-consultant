@@ -1456,7 +1456,7 @@ pub fn worker_failure_from_sbuild_log(sbuildlog: &SbuildLog) -> Result<SbuildFai
                 error: Some(error),
                 section: Some(section.clone()),
                 r#match,
-                phase: None,
+                phase: Some(Phase::Unpack),
             });
         }
     }
@@ -2261,6 +2261,34 @@ Line4
             .expect("failure surfaced");
         assert_eq!(failure.phase, Some(Phase::Unpack));
         assert!(failure.error.is_none());
+    }
+
+    /// A log with only the preamble (the source package could not be built,
+    /// so sbuild never started) reports its preamble error in the unpack
+    /// phase, like `find_failure_unpack` does.
+    #[test]
+    fn test_worker_failure_preamble_only_sets_phase() {
+        let lines = vec![
+            "Building the package in /build/foo-1.0, using sbuild -Asv --source-only-changes"
+                .to_string(),
+            "dpkg-source: warning: cannot parse dependency # libfoo-dev".to_string(),
+            "dpkg-source: error: cannot parse Build-Depends field".to_string(),
+            "E: Failed to run dpkg-source --before-build /build/foo-1.0".to_string(),
+            "brz: ERROR: The build failed.".to_string(),
+        ];
+        let section = SbuildLogSection {
+            title: None,
+            offsets: (1, lines.len()),
+            lines,
+        };
+        let log = SbuildLog(vec![section]);
+        let failure = worker_failure_from_sbuild_log(&log).unwrap();
+        assert_eq!(failure.stage.as_deref(), Some("unpack"));
+        assert_eq!(failure.phase, Some(Phase::Unpack));
+        assert_eq!(
+            failure.error.expect("preamble error attached").kind(),
+            "dpkg-source-pack-failed"
+        );
     }
 
     #[test]
