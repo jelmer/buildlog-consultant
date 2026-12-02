@@ -1302,6 +1302,8 @@ lazy_static::lazy_static! {
     ),
     regex_line_matcher!(r"dh_link: link destination (.*) is a directory",
                         |m| Ok(Some(Box::new(DhLinkDestinationIsDirectory { path: m.get(1).unwrap().as_str().to_string() })))),
+    regex_line_matcher!(r"^dpkg-genbuildinfo: error: binary build with no binary artifacts found",
+                        |_| Ok(Some(Box::new(NoBinaryArtifacts)))),
     regex_line_matcher!(r"I/O error : Attempt to load network entity (.*)",
                         |m| Ok(Some(Box::new(MissingXmlEntity::new(m.get(1).unwrap().as_str().to_string()))))),
     regex_line_matcher!(r"ccache: error: (.*)",
@@ -4586,6 +4588,21 @@ mod tests {
             ],
             1,
             Some(DhLinkDestinationIsDirectory { path: "debian/r-cran-crosstalk/usr/lib/R/site-library/crosstalk/lib/ionrangeslider".to_owned() }),
+        );
+    }
+
+    #[test]
+    fn test_no_binary_artifacts() {
+        assert_match(
+            vec![
+                " debian/rules binary",
+                "dh binary",
+                " dpkg-genbuildinfo -O../foo_1.0-1_amd64.buildinfo",
+                "dpkg-genbuildinfo: error: binary build with no binary artifacts found; .buildinfo is meaningless",
+                "dpkg-buildpackage: error: dpkg-genbuildinfo -O../foo_1.0-1_amd64.buildinfo subprocess failed with exit status 25",
+            ],
+            4,
+            Some(NoBinaryArtifacts),
         );
     }
 
