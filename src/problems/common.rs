@@ -1401,6 +1401,21 @@ impl Display for DhLinkDestinationIsDirectory {
     }
 }
 
+/// Problem representing a binary build that produced no binary packages.
+///
+/// This struct is used when dpkg-genbuildinfo finds no binary artifacts,
+/// for example because no binary package is built for the build architecture.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct NoBinaryArtifacts;
+
+crate::problem!(NoBinaryArtifacts, "no-binary-artifacts", {});
+
+impl Display for NoBinaryArtifacts {
+    fn fmt(&self, f: &mut std::fmt::Formatter) -> std::fmt::Result {
+        write!(f, "Binary build produced no binary packages")
+    }
+}
+
 /// Problem representing a missing XML entity.
 ///
 /// This struct is used when an XML parser attempts to resolve an external
@@ -3807,6 +3822,12 @@ mod tests {
             "dh-link-destination-is-directory",
             json!({"path": "f0-value"}),
             "Link destination f0-value is directory",
+        );
+        assert_wire_format(
+            &NoBinaryArtifacts,
+            "no-binary-artifacts",
+            json!({}),
+            "Binary build produced no binary packages",
         );
         assert_wire_format(
             &MissingXmlEntity {
