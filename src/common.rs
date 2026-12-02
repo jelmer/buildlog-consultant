@@ -2303,6 +2303,7 @@ lazy_static::lazy_static! {
     regex_line_matcher!(r": internal compiler error: Killed \(program (\S+)\)", out_of_memory),
     regex_line_matcher!(r"^collect2: fatal error: (\S+) terminated with signal 9 \[Killed\]", out_of_memory),
     regex_line_matcher!(r"^(\S+): out of memory allocating [0-9]+ bytes after a total of [0-9]+ bytes", out_of_memory),
+    regex_line_matcher!(r"^\s*process didn't exit successfully: `(?:\S*/)?(rustc) [^`]*` \(signal: 9, SIGKILL: kill\)", out_of_memory),
     regex_line_matcher!(r"(c\+\+|collect2|cc1|g\+\+): fatal error: .*"),
     regex_line_matcher!(r"fatal: making (.*): failed to create tests\/decode.trs"),
     // ocaml
@@ -5649,6 +5650,20 @@ mod tests {
             1,
             Some(OutOfMemory {
                 program: "cc1plus".to_owned(),
+            }),
+        );
+        assert_match(
+            vec![
+                "error: could not compile `foo` (lib)",
+                "",
+                "Caused by:",
+                "  process didn't exit successfully: `rustc --crate-name foo --edition=2021 src/lib.rs --crate-type lib -C opt-level=3 -C codegen-units=1 --out-dir /build/foo-1.0/target/release/deps` (signal: 9, SIGKILL: kill)",
+                "warning: build failed, waiting for other jobs to finish...",
+                "make[1]: *** [debian/rules:29: override_dh_auto_build] Error 101",
+            ],
+            4,
+            Some(OutOfMemory {
+                program: "rustc".to_owned(),
             }),
         );
     }
