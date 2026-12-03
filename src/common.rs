@@ -1311,6 +1311,13 @@ lazy_static::lazy_static! {
         |_| Ok(Some(Box::new(DhUntilUnsupported::new())))
     ),
     regex_line_matcher!(
+        r"^E: dh_python3 \S+ (\S+) includes a common build directory name '([^']+)' as a module\.",
+        |m| Ok(Some(Box::new(DhPythonBuildDirectoryModule {
+            package: m.get(1).unwrap().as_str().to_string(),
+            module: m.get(2).unwrap().as_str().to_string(),
+        })))
+    ),
+    regex_line_matcher!(
         r"dh: unable to load addon (.*): (.*) did not return a true value at \(eval 11\) line ([0-9]+).",
         |m| Ok(Some(Box::new(DhAddonLoadFailure::new(m.get(1).unwrap().as_str().to_string(), m.get(2).unwrap().as_str().to_string()))))
     ),
@@ -4682,6 +4689,22 @@ mod tests {
             ],
             1,
             Some(DhUntilUnsupported)
+        );
+    }
+
+    #[test]
+    fn test_dh_python_build_directory_module() {
+        assert_match(
+            vec![
+                "   dh_python3 -O--buildsystem=pybuild",
+                "E: dh_python3 fs:324: python3-foo includes a common build directory name 'tests' as a module. Likely due to a mis-configured build system installing things it shouldn't.",
+                "make: *** [debian/rules:9: binary] Error 1",
+            ],
+            2,
+            Some(DhPythonBuildDirectoryModule {
+                package: "python3-foo".to_owned(),
+                module: "tests".to_owned(),
+            }),
         );
     }
 

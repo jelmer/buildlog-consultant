@@ -1651,6 +1651,31 @@ impl Display for DhUntilUnsupported {
     }
 }
 
+/// A package installs a top-level module named like a build directory, such as `tests`.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct DhPythonBuildDirectoryModule {
+    /// Binary package name.
+    pub package: String,
+    /// Module name.
+    pub module: String,
+}
+
+crate::problem!(
+    DhPythonBuildDirectoryModule,
+    "dh-python-build-directory-module",
+    ["package", "module"]
+);
+
+impl Display for DhPythonBuildDirectoryModule {
+    fn fmt(&self, f: &mut std::fmt::Formatter) -> std::fmt::Result {
+        write!(
+            f,
+            "{} installs a module named like a build directory: {}",
+            self.package, self.module
+        )
+    }
+}
+
 /// Problem representing a debhelper file pattern that was not found.
 ///
 /// This struct is used when a debhelper tool is looking for files matching
@@ -3866,6 +3891,15 @@ mod tests {
             "dh-until-unsupported",
             json!({}),
             "dh --until is no longer supported",
+        );
+        assert_wire_format(
+            &DhPythonBuildDirectoryModule {
+                package: "package-value".to_string(),
+                module: "module-value".to_string(),
+            },
+            "dh-python-build-directory-module",
+            json!({"package": "package-value", "module": "module-value"}),
+            "package-value installs a module named like a build directory: module-value",
         );
         assert_wire_format(
             &DebhelperPatternNotFound {
