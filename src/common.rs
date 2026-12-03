@@ -2443,7 +2443,7 @@ lazy_static::lazy_static! {
     ),
     regex_line_matcher!(
         r"E: pybuild pybuild:(.*): configure: plugin (.*) failed with: PEP517 plugin dependencies are not available\. Please Build-Depend on (.*)\.",
-        |m| Ok(Some(Box::new(MissingDebianBuildDep { dep: m.get(1).unwrap().as_str().to_string() })))
+        |m| Ok(Some(Box::new(MissingDebianBuildDep { dep: m.get(3).unwrap().as_str().to_string() })))
     ),
     regex_line_matcher!(
         r"^make\[[0-9]+\]: \*\*\* No rule to make target '(.*)', needed by '(.*)'\.  Stop\.$",
@@ -3939,6 +3939,21 @@ mod tests {
             ],
             2,
             Some(DhAddonLoadFailure{ name: "pybuild".to_owned(), path: "Debian/Debhelper/Buildsystem/pybuild.pm".to_owned()}),
+        );
+    }
+
+    #[test]
+    fn test_pybuild_pep517_plugin_missing() {
+        assert_match(
+            vec![
+                "   dh_auto_configure -O--buildsystem=pybuild",
+                "E: pybuild pybuild:485: configure: plugin pyproject failed with: PEP517 plugin dependencies are not available. Please Build-Depend on pybuild-plugin-pyproject.",
+                "dh_auto_configure: error: pybuild --configure -i python{version} -p 3.14 returned exit code 13",
+            ],
+            2,
+            Some(MissingDebianBuildDep {
+                dep: "pybuild-plugin-pyproject".to_owned(),
+            }),
         );
     }
 
