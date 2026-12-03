@@ -651,13 +651,18 @@ pub fn find_preamble_failure_description(lines: &[&str]) -> Result<Option<Failur
         if let Some((_, reason)) =
             lazy_regex::regex_captures!("E: Failed to package source directory (.*)", line)
         {
-            let err = Some(Box::new(DpkgSourcePackFailed {
-                reason: reason.to_string(),
-            }) as Box<dyn Problem>);
-            return Ok(Some(Failure::new(
-                SingleLineMatch::from_lines(lines, lineno, Some("direct regex")),
-                err,
-            )));
+            // sbuild's own summary of a dpkg-source failure: only use it when
+            // none of the lines above it says what went wrong.
+            if ret.is_none() {
+                let err = Some(Box::new(DpkgSourcePackFailed {
+                    reason: reason.to_string(),
+                }) as Box<dyn Problem>);
+                ret = Some(Failure::new(
+                    SingleLineMatch::from_lines(lines, lineno, Some("direct regex")),
+                    err,
+                ));
+            }
+            continue;
         }
 
         if let Some((_, _path)) =
@@ -693,7 +698,7 @@ pub fn find_preamble_failure_description(lines: &[&str]) -> Result<Option<Failur
             )));
         }
         if let Some((_, patchname)) = lazy_regex::regex_captures!(
-            r"dpkg-source: error: LC_ALL=C patch .* --reject-file=- < .*\/debian\/patches\/([^ ]+) subprocess returned exit status 1",
+            r"dpkg-source: error: LC_ALL=C patch .* --reject-file=- < .*\/debian\/patches\/([^ ]+) subprocess (?:returned|failed with) exit status 1",
             line
         ) {
             let err = Some(Box::new(PatchApplicationFailed {
@@ -703,6 +708,21 @@ pub fn find_preamble_failure_description(lines: &[&str]) -> Result<Option<Failur
                 SingleLineMatch::from_lines(lines, lineno, Some("direct regex")),
                 err,
             )));
+        }
+        if let Some((_, patchname)) = lazy_regex::regex_captures!(
+            r"dpkg-source: info: if patch '([^']+)' is correctly applied by quilt, use 'quilt refresh' to update it",
+            line
+        ) {
+            // dpkg-source prints this hint for any failure while applying
+            // the patch, so the error line, when there is one, says more.
+            let err = Some(Box::new(PatchApplicationFailed {
+                patchname: patchname.to_string(),
+            }) as Box<dyn Problem>);
+            ret = Some(Failure::new(
+                SingleLineMatch::from_lines(lines, lineno, Some("direct regex")),
+                err,
+            ));
+            continue;
         }
         if let Some((_, source_format, reason)) = lazy_regex::regex_captures!(
             "dpkg-source: error: can't build with source format '(.*)': (.*)",
@@ -1456,7 +1476,7 @@ pub fn worker_failure_from_sbuild_log(sbuildlog: &SbuildLog) -> Result<SbuildFai
                 error: Some(error),
                 section: Some(section.clone()),
                 r#match,
-                phase: None,
+                phase: Some(Phase::Unpack),
             });
         }
     }
@@ -2263,6 +2283,34 @@ Line4
         assert!(failure.error.is_none());
     }
 
+    /// A log with only the preamble (the source package could not be built,
+    /// so sbuild never started) reports its preamble error in the unpack
+    /// phase, like `find_failure_unpack` does.
+    #[test]
+    fn test_worker_failure_preamble_only_sets_phase() {
+        let lines = vec![
+            "Building the package in /build/foo-1.0, using sbuild -Asv --source-only-changes"
+                .to_string(),
+            "dpkg-source: warning: cannot parse dependency # libfoo-dev".to_string(),
+            "dpkg-source: error: cannot parse Build-Depends field".to_string(),
+            "E: Failed to run dpkg-source --before-build /build/foo-1.0".to_string(),
+            "brz: ERROR: The build failed.".to_string(),
+        ];
+        let section = SbuildLogSection {
+            title: None,
+            offsets: (1, lines.len()),
+            lines,
+        };
+        let log = SbuildLog(vec![section]);
+        let failure = worker_failure_from_sbuild_log(&log).unwrap();
+        assert_eq!(failure.stage.as_deref(), Some("unpack"));
+        assert_eq!(failure.phase, Some(Phase::Unpack));
+        assert_eq!(
+            failure.error.expect("preamble error attached").kind(),
+            "dpkg-source-pack-failed"
+        );
+    }
+
     #[test]
     fn test_find_failure_fetch_src_empty_section() {
         let sep = format!("+{}+", "-".repeat(78));
@@ -2475,6 +2523,110 @@ Line4
         let error = error.expect("problem");
         assert_eq!(error.kind(), "patch-application-failed");
         assert_eq!(error.json(), serde_json::json!({"patchname": "foo.patch"}));
+    }
+
+    /// dpkg 1.23 says "subprocess failed with exit status", older versions
+    /// "subprocess returned exit status".
+    #[test]
+    fn test_find_preamble_failure_dpkg_source_patch_failed() {
+        for wording in ["returned", "failed with"] {
+            let error_line = format!(
+                "dpkg-source: error: LC_ALL=C patch -t -F 0 -N -p1 -u -V never -E -b -B .pc/fix-output.patch/ --reject-file=- < /build/foo-1.0/debian/patches/fix-output.patch subprocess {} exit status 1\n",
+                wording
+            );
+            let lines = vec![
+                "dpkg-source: info: applying fix-output.patch\n",
+                error_line.as_str(),
+                "patching file foo/formatting.py\n",
+                "Reversed (or previously applied) patch detected!  Skipping patch.\n",
+                "1 out of 1 hunk ignored\n",
+            ];
+            let (m, error) = Failure::split(find_preamble_failure_description(&lines).unwrap());
+            assert_eq!(m.expect("match").lineno(), 2, "{}", wording);
+            let error = error.expect("problem");
+            assert_eq!(error.kind(), "patch-application-failed", "{}", wording);
+            assert_eq!(
+                error.json(),
+                serde_json::json!({"patchname": "fix-output.patch"})
+            );
+        }
+    }
+
+    /// sbuild's "Failed to package source directory" line comes after the
+    /// dpkg-source error that says why, so it must not hide that error.
+    #[test]
+    fn test_find_preamble_failure_package_source_directory_fallback() {
+        let lines = vec![
+            "dpkg-source: info: using patch list from debian/patches/series\n",
+            "dpkg-source: error: LC_ALL=C patch -t -F 0 -N -p1 -u -V never -E -b -B .pc/update-docs.patch/ --reject-file=- < /build/foo-1.0.orig.AbCdEf/debian/patches/update-docs.patch subprocess failed with exit status 1\n",
+            "can't find file to patch at input line 23\n",
+            "Perhaps you used the wrong -p or --strip option?\n",
+            "No file to patch.  Skipping patch.\n",
+            "1 out of 1 hunk ignored\n",
+            "dpkg-source: info: the patch has fuzz which is not allowed, or is malformed\n",
+            "dpkg-source: info: if patch 'update-docs.patch' is correctly applied by quilt, use 'quilt refresh' to update it\n",
+            "dpkg-source: info: if the file is present in the unpacked source, make sure it is also present in the orig tarball\n",
+            "E: Failed to package source directory /build/foo-1.0\n",
+            "brz: ERROR: The build failed.\n",
+        ];
+        let (m, error) = Failure::split(find_preamble_failure_description(&lines).unwrap());
+        assert_eq!(m.expect("match").lineno(), 2);
+        let error = error.expect("problem");
+        assert_eq!(error.kind(), "patch-application-failed");
+        assert_eq!(
+            error.json(),
+            serde_json::json!({"patchname": "update-docs.patch"})
+        );
+
+        let lines = vec![
+            "dpkg-source: error: unwanted binary file: debian/foo/__pycache__/foo.cpython-313.pyc\n",
+            "dpkg-source: error: detected 1 unwanted binary file (add it in debian/source/include-binaries to allow its inclusion).\n",
+            "E: Failed to package source directory /build/foo-1.0\n",
+            "brz: ERROR: The build failed.\n",
+        ];
+        let (m, error) = Failure::split(find_preamble_failure_description(&lines).unwrap());
+        assert_eq!(m.expect("match").lineno(), 2);
+        assert_eq!(error.expect("problem").kind(), "unwanted-binary-files");
+
+        // On its own, the line is still reported.
+        let lines = vec![
+            "E: Failed to package source directory /build/foo-1.0\n",
+            "brz: ERROR: The build failed.\n",
+        ];
+        let (m, error) = Failure::split(find_preamble_failure_description(&lines).unwrap());
+        assert_eq!(m.expect("match").lineno(), 1);
+        let error = error.expect("problem");
+        assert_eq!(error.kind(), "dpkg-source-pack-failed");
+        assert_eq!(
+            error.json(),
+            serde_json::json!({"reason": "/build/foo-1.0"})
+        );
+    }
+
+    /// dpkg-source names the patch it could not apply in a hint, which is
+    /// sometimes the only line that does.
+    #[test]
+    fn test_find_preamble_failure_quilt_refresh_hint() {
+        let lines = vec![
+            "dpkg-source: info: using patch list from debian/patches/series\n",
+            "patching file foo/config/foo.service\n",
+            "Hunk #1 FAILED at 4.\n",
+            "1 out of 1 hunk FAILED\n",
+            "dpkg-source: info: the patch has fuzz which is not allowed, or is malformed\n",
+            "dpkg-source: info: if patch 'change-path.patch' is correctly applied by quilt, use 'quilt refresh' to update it\n",
+            "dpkg-source: info: if the file is present in the unpacked source, make sure it is also present in the orig tarball\n",
+            "Died at /usr/share/perl5/Dpkg/Source/Quilt.pm line 214.\n",
+            "E: Failed to package source directory /build/foo-1.0\n",
+            "brz: ERROR: The build failed.\n",
+        ];
+        let (m, error) = Failure::split(find_preamble_failure_description(&lines).unwrap());
+        assert_eq!(m.expect("match").lineno(), 6);
+        let error = error.expect("problem");
+        assert_eq!(error.kind(), "patch-application-failed");
+        assert_eq!(
+            error.json(),
+            serde_json::json!({"patchname": "change-path.patch"})
+        );
     }
 
     #[test]
