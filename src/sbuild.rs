@@ -597,7 +597,7 @@ lazy_static::lazy_static! {
             }
         ),
         regex_line_matcher!(
-            r"dpkg-source: error: LC_ALL=C patch .* --reject-file=- < .*\/debian\/patches\/([^ ]+) subprocess returned exit status 1",
+            r"dpkg-source: error: LC_ALL=C patch .* --reject-file=- < .*\/debian\/patches\/([^ ]+) subprocess (?:returned|failed with) exit status 1",
             |c| Ok(Some(Box::new(PatchApplicationFailed {
                 patchname: c[1].to_string(),
             })))
@@ -2438,6 +2438,18 @@ Line4
         let (m, error) = Failure::split(find_preamble_failure_description(&lines).unwrap());
         let m = m.expect("match");
         assert_eq!(m.lineno(), 5);
+        let error = error.expect("problem");
+        assert_eq!(error.kind(), "patch-application-failed");
+        assert_eq!(error.json(), serde_json::json!({"patchname": "foo.patch"}));
+    }
+
+    #[test]
+    fn test_find_preamble_failure_dpkg_source_patch() {
+        let lines = vec![
+            "dpkg-source: error: LC_ALL=C patch -t -F 0 -N -p1 -u -V never -E -b -B .pc/foo.patch/ --reject-file=- < /build/foo-1.0/debian/patches/foo.patch subprocess failed with exit status 1\n",
+        ];
+        let (m, error) = Failure::split(find_preamble_failure_description(&lines).unwrap());
+        assert_eq!(m.expect("match").lineno(), 1);
         let error = error.expect("problem");
         assert_eq!(error.kind(), "patch-application-failed");
         assert_eq!(error.json(), serde_json::json!({"patchname": "foo.patch"}));
