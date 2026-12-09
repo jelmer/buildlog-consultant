@@ -549,7 +549,7 @@ impl std::fmt::Display for SbuildFailure {
 lazy_static::lazy_static! {
     // The preamble rules are split around the hand-written checks in
     // find_preamble_failure_description, to keep the order they are tried in.
-    static ref PREAMBLE_MATCHERS_A: [Box<RegexLineMatcher>; 7] = [
+    static ref PREAMBLE_MATCHERS_A: [Box<RegexLineMatcher>; 6] = [
         regex_line_matcher!(
             r"dpkg-source: error: detected ([0-9]+) unwanted binary file.*",
             |_| Ok(Some(Box::new(DpkgUnwantedBinaryFiles)))
@@ -576,12 +576,6 @@ lazy_static::lazy_static! {
             r"dpkg-source: error: source package format \'(.*)\' is not supported: Can\'t locate (.*) in \@INC \(you may need to install the (.*) module\) \(\@INC (?:contains|entries checked): (.*)\) at \(eval [0-9]+\) line [0-9]+\.",
             |c| Ok(Some(Box::new(SourceFormatUnsupported {
                 source_format: c[1].to_string(),
-            })))
-        ),
-        regex_line_matcher!(
-            "E: Failed to package source directory (.*)",
-            |c| Ok(Some(Box::new(DpkgSourcePackFailed {
-                reason: c[1].to_string(),
             })))
         ),
     ];
@@ -678,6 +672,22 @@ pub fn find_preamble_failure_description(lines: &[&str]) -> Result<Option<Failur
                 "direct regex",
                 problem,
             )));
+        }
+        if let Some((_, reason)) =
+            lazy_regex::regex_captures!("E: Failed to package source directory (.*)", line)
+        {
+            // sbuild's summary: only used when no line above it says what went wrong
+            if ret.is_none() {
+                ret = Some(Failure::at_line(
+                    lines,
+                    lineno,
+                    "direct regex",
+                    Some(Box::new(DpkgSourcePackFailed {
+                        reason: reason.to_string(),
+                    })),
+                ));
+            }
+            continue;
         }
 
         if let Some((_, _path)) =
@@ -2447,6 +2457,7 @@ Line4
     fn test_find_preamble_failure_dpkg_source_patch() {
         let lines = vec![
             "dpkg-source: error: LC_ALL=C patch -t -F 0 -N -p1 -u -V never -E -b -B .pc/foo.patch/ --reject-file=- < /build/foo-1.0/debian/patches/foo.patch subprocess failed with exit status 1\n",
+            "E: Failed to package source directory /build/foo-1.0\n",
         ];
         let (m, error) = Failure::split(find_preamble_failure_description(&lines).unwrap());
         assert_eq!(m.expect("match").lineno(), 1);
