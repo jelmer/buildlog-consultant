@@ -719,6 +719,26 @@ pub fn find_preamble_failure_description(lines: &[&str]) -> Result<Option<Failur
                 problem,
             )));
         }
+        if let Some((_, patchname)) = lazy_regex::regex_captures!(
+            r"dpkg-source: info: if patch '([^']+)' is correctly applied by quilt, use 'quilt refresh' to update it",
+            line
+        ) {
+            // Printed for any failure applying a patch: only used if no error line follows
+            if !lines[lineno + 1..]
+                .iter()
+                .any(|l| l.starts_with("dpkg-source: error: "))
+            {
+                ret = Some(Failure::at_line(
+                    lines,
+                    lineno,
+                    "direct regex",
+                    Some(Box::new(PatchApplicationFailed {
+                        patchname: patchname.to_string(),
+                    })),
+                ));
+            }
+            continue;
+        }
         if let Some((_, format, msg)) = lazy_regex::regex_captures!(
             "dpkg-source: error: source package format '(.*)' is not supported: (.*)",
             line
@@ -2463,6 +2483,16 @@ Line4
         assert_eq!(m.expect("match").lineno(), 1);
         let error = error.expect("problem");
         assert_eq!(error.kind(), "patch-application-failed");
+        assert_eq!(error.json(), serde_json::json!({"patchname": "foo.patch"}));
+
+        let lines = vec![
+            "dpkg-source: info: if patch 'foo.patch' is correctly applied by quilt, use 'quilt refresh' to update it\n",
+            "Died at /usr/share/perl5/Dpkg/Source/Quilt.pm line 214.\n",
+            "E: Failed to package source directory /build/foo-1.0\n",
+        ];
+        let (m, error) = Failure::split(find_preamble_failure_description(&lines).unwrap());
+        assert_eq!(m.expect("match").lineno(), 1);
+        let error = error.expect("problem");
         assert_eq!(error.json(), serde_json::json!({"patchname": "foo.patch"}));
     }
 
