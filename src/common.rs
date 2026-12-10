@@ -8,6 +8,7 @@
 
 use crate::lines::Lines;
 use crate::problems::common::*;
+use crate::problems::debian::AptMissingReleaseFile;
 use crate::r#match::{Error, MatchResult, Matcher, MatcherGroup, RegexLineMatcher};
 use crate::regex_line_matcher;
 use crate::regex_para_matcher;
@@ -1616,6 +1617,9 @@ lazy_static::lazy_static! {
      |_| Ok(Some(Box::new(Cancelled)))
      ),
     regex_line_matcher!(r"E: Failed to execute “(.*)”: No such file or directory", command_missing),
+    regex_line_matcher!(r"^E: The repository '([^']+)' does not have a Release file\.", |m| Ok(Some(Box::new(AptMissingReleaseFile {
+        url: m.get(1).unwrap().as_str().to_string(),
+    })))),
     regex_line_matcher!(r"E ImportError: Bad (.*) executable(\.?)", command_missing),
     regex_line_matcher!(r"E: The Debian version .* cannot be used as an ELPA version.", |_| Ok(None)),
     // ImageMagick
@@ -4088,6 +4092,19 @@ mod tests {
             vec!["Error: Please install xml2 package"],
             1,
             Some(MissingVagueDependency::simple("xml2")),
+        );
+    }
+
+    #[test]
+    fn test_apt_missing_release_file() {
+        assert_match(
+            vec![
+                "E: The repository 'http://deb.example.org/debian forky Release' does not have a Release file.",
+            ],
+            1,
+            Some(AptMissingReleaseFile {
+                url: "http://deb.example.org/debian forky Release".to_owned(),
+            }),
         );
     }
 
