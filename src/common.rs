@@ -2640,7 +2640,7 @@ lazy_static::lazy_static! {
             url: None, current_version: None
         })))
     ),
-    regex_line_matcher!(r"([a-z0-9A-Z]+) not found", |m| Ok(Some(Box::new(MissingVagueDependency::simple(m.get(1).unwrap().as_str()))))),
+    regex_line_matcher!(r"^([a-z0-9A-Z]+) not found", |m| Ok(Some(Box::new(MissingVagueDependency::simple(m.get(1).unwrap().as_str()))))),
     regex_line_matcher!(r"ERROR:  Unable to locate (.*)\.", |m| Ok(Some(Box::new(MissingVagueDependency::simple(m.get(1).unwrap().as_str()))))),
     regex_line_matcher!(
         "\x1b\\[1;31merror: (.*) not found\x1b\\[0;32m",
@@ -4088,6 +4088,18 @@ mod tests {
             vec!["Error: Please install xml2 package"],
             1,
             Some(MissingVagueDependency::simple("xml2")),
+        );
+        assert_match(
+            vec!["gperf not found"],
+            1,
+            Some(MissingVagueDependency::simple("gperf")),
+        );
+        assert_just_match(
+            vec![
+                "error[E0599]: no method named `py` found for reference `&'a PyAny` in the current scope",
+                "   |                    ^^ method not found in `&'a PyAny`",
+            ],
+            1,
         );
     }
 
