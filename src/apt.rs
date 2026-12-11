@@ -7,10 +7,44 @@
 use crate::lines::Lines;
 use crate::problems::common::NoSpaceOnDevice;
 use crate::problems::debian::*;
-use crate::r#match::Error;
+use crate::r#match::{first_match, Error, RegexLineMatcher};
+use crate::regex_line_matcher;
 use crate::sbuild::SectionFailure;
-use crate::{Failure, MultiLineMatch, Problem, SingleLineMatch};
+use crate::{Failure, MultiLineMatch, Problem};
 use debian_control::lossless::relations::{Entry, Relations};
+
+lazy_static::lazy_static! {
+    static ref APT_ERROR_MATCHERS: [Box<RegexLineMatcher>; 3] = [
+        regex_line_matcher!(
+            "E: The repository '([^']+)' does not have a Release file.",
+            |c| Ok(Some(Box::new(AptMissingReleaseFile {
+                url: c[1].to_string(),
+            })))
+        ),
+        regex_line_matcher!(
+            "dpkg-deb: error: unable to write file '(.*)': No space left on device",
+            |_| Ok(Some(Box::new(NoSpaceOnDevice)))
+        ),
+        regex_line_matcher!(
+            r"E: You don't have enough free space in (.*)\.",
+            |_| Ok(Some(Box::new(NoSpaceOnDevice)))
+        ),
+    ];
+    static ref NO_SPACE_MATCHERS: [Box<RegexLineMatcher>; 2] = [
+        regex_line_matcher!(
+            r" cannot copy extracted data for '(.*)' to '(.*)': failed to write \(No space left on device\)",
+            |_| Ok(Some(Box::new(NoSpaceOnDevice)))
+        ),
+        regex_line_matcher!(
+            r" .*: No space left on device",
+            |_| Ok(Some(Box::new(NoSpaceOnDevice)))
+        ),
+    ];
+}
+
+/// How many lines from the end of the log `find_apt_get_failure` considers
+/// when searching backward for an error marker.
+const BACKWARD_LOOK_BACK: usize = 50;
 
 /// Analyzes APT output to identify failures and their causes.
 ///
@@ -24,7 +58,7 @@ use debian_control::lossless::relations::{Entry, Relations};
 /// The failure, if one was found
 pub fn find_apt_get_failure(lines: &[&str]) -> Option<Failure> {
     let mut ret = None;
-    for (lineno, line) in lines.enumerate_backward(Some(50)) {
+    for (lineno, line) in lines.enumerate_backward(Some(BACKWARD_LOOK_BACK)) {
         let line = line.trim_end_matches('\n');
         if line.starts_with("E: Failed to fetch ") {
             if let Some((_, pkg, msg)) =
@@ -38,15 +72,14 @@ pub fn find_apt_get_failure(lines: &[&str]) -> Option<Failure> {
                         error: msg.to_string(),
                     })
                 };
-                return Some(Failure::new(
-                    SingleLineMatch::from_lines(lines, lineno, Some("direct regex")),
+                return Some(Failure::at_line(
+                    lines,
+                    lineno,
+                    "direct regex",
                     Some(problem),
                 ));
             }
-            return Some(Failure::new(
-                SingleLineMatch::from_lines(lines, lineno, Some("direct regex")),
-                None,
-            ));
+            return Some(Failure::at_line(lines, lineno, "direct regex", None));
         }
         if line == "E: Broken packages" {
             // The preceding line describes the problem; fall back to this one
@@ -56,10 +89,7 @@ pub fn find_apt_get_failure(lines: &[&str]) -> Option<Failure> {
                 description: lines[offset].trim().to_string(),
                 broken: None,
             }) as Box<dyn Problem>);
-            return Some(Failure::new(
-                SingleLineMatch::from_lines(lines, offset, Some("direct match")),
-                error,
-            ));
+            return Some(Failure::at_line(lines, offset, "direct match", error));
         }
         if line == "E: Unable to correct problems, you have held broken packages." {
             let mut offsets = vec![];
@@ -95,65 +125,46 @@ pub fn find_apt_get_failure(lines: &[&str]) -> Option<Failure> {
                 error,
             ));
         }
-        if let Some((_, repo)) = lazy_regex::regex_captures!(
-            "E: The repository '([^']+)' does not have a Release file.",
-            line
-        ) {
-            return Some(Failure::new(
-                SingleLineMatch::from_lines(lines, lineno, Some("direct regex")),
-                Some(Box::new(AptMissingReleaseFile {
-                    url: repo.to_string(),
-                })),
-            ));
-        }
-        if let Some((_, _path)) = lazy_regex::regex_captures!(
-            "dpkg-deb: error: unable to write file '(.*)': No space left on device",
-            line
-        ) {
-            return Some(Failure::new(
-                SingleLineMatch::from_lines(lines, lineno, Some("direct regex")),
-                Some(Box::new(NoSpaceOnDevice)),
-            ));
-        }
-        if let Some((_, _path)) =
-            lazy_regex::regex_captures!(r"E: You don't have enough free space in (.*)\.", line)
-        {
-            return Some(Failure::new(
-                SingleLineMatch::from_lines(lines, lineno, Some("direct regex")),
-                Some(Box::new(NoSpaceOnDevice)),
-            ));
+        // APT_ERROR_MATCHERS are infallible; if that changes, make find_apt_get_failure return Result.
+        if let Some(problem) = first_match(&APT_ERROR_MATCHERS[..], line).expect("infallible") {
+            return Some(Failure::at_line(lines, lineno, "direct regex", problem));
         }
         if line.starts_with("E: ") && ret.is_none() {
-            ret = Some(Failure::new(
-                SingleLineMatch::from_lines(lines, lineno, Some("direct regex")),
-                None,
-            ));
+            ret = Some(Failure::at_line(lines, lineno, "direct regex", None));
         }
         if let Some((_, pkg)) =
             lazy_regex::regex_captures!(r"E: Unable to locate package (.*)", line)
         {
-            return Some(Failure::new(
-                SingleLineMatch::from_lines(lines, lineno, Some("direct regex")),
+            return Some(Failure::at_line(
+                lines,
+                lineno,
+                "direct regex",
                 Some(Box::new(AptPackageUnknown {
                     package: pkg.to_string(),
                 })),
             ));
         }
         if line == "E: Write error - write (28: No space left on device)" {
-            return Some(Failure::new(
-                SingleLineMatch::from_lines(lines, lineno, Some("direct regex")),
+            return Some(Failure::at_line(
+                lines,
+                lineno,
+                "direct regex",
                 Some(Box::new(NoSpaceOnDevice)),
             ));
         }
         if let Some((_, msg)) = lazy_regex::regex_captures!(r"dpkg: error: (.*)", line) {
             if msg.ends_with(": No space left on device") {
-                return Some(Failure::new(
-                    SingleLineMatch::from_lines(lines, lineno, Some("direct regex")),
+                return Some(Failure::at_line(
+                    lines,
+                    lineno,
+                    "direct regex",
                     Some(Box::new(NoSpaceOnDevice)),
                 ));
             }
-            return Some(Failure::new(
-                SingleLineMatch::from_lines(lines, lineno, Some("direct regex")),
+            return Some(Failure::at_line(
+                lines,
+                lineno,
+                "direct regex",
                 Some(Box::new(DpkgError {
                     msg: msg.to_string(),
                 })),
@@ -169,8 +180,10 @@ pub fn find_apt_get_failure(lines: &[&str]) -> Option<Failure> {
             } else {
                 lineno
             };
-            return Some(Failure::new(
-                SingleLineMatch::from_lines(lines, offset, Some("direct regex")),
+            return Some(Failure::at_line(
+                lines,
+                offset,
+                "direct regex",
                 Some(Box::new(DpkgError {
                     msg: format!("processing package {} ({})", pkg, msg),
                 })),
@@ -179,20 +192,9 @@ pub fn find_apt_get_failure(lines: &[&str]) -> Option<Failure> {
     }
 
     for (i, line) in lines.enumerate_forward(None) {
-        if lazy_regex::regex_is_match!(
-            r" cannot copy extracted data for '(.*)' to '(.*)': failed to write \(No space left on device\)",
-            line,
-        ) {
-            return Some(Failure::new(
-                SingleLineMatch::from_lines(lines, i, Some("direct regex")),
-                Some(Box::new(NoSpaceOnDevice)),
-            ));
-        }
-        if lazy_regex::regex_is_match!(r" .*: No space left on device", line) {
-            return Some(Failure::new(
-                SingleLineMatch::from_lines(lines, i, Some("direct regex")),
-                Some(Box::new(NoSpaceOnDevice)),
-            ));
+        // NO_SPACE_MATCHERS are infallible; if that changes, make find_apt_get_failure return Result.
+        if let Some(problem) = first_match(&NO_SPACE_MATCHERS[..], line).expect("infallible") {
+            return Some(Failure::at_line(lines, i, "direct regex", problem));
         }
     }
     ret
@@ -1006,6 +1008,203 @@ mod tests {
         assert_eq!(
             err.message(),
             "invalid unsat-conflict \"libfoo (<< 2.0\" in dose3 report: Expected ')'"
+        );
+    }
+
+    fn apt(lines: &[&str]) -> serde_json::Value {
+        crate::failure_json(find_apt_get_failure(lines).as_ref())
+    }
+
+    #[test]
+    fn test_apt_empty() {
+        assert_eq!(apt(&[]), serde_json::json!(null));
+    }
+
+    #[test]
+    fn test_apt_failed_to_fetch() {
+        assert_eq!(
+            apt(&["E: Failed to fetch http://deb.debian.org/foo.deb  404  Not Found [IP: 1.2.3.4 80]\n"]),
+            serde_json::json!({"lines":["E: Failed to fetch http://deb.debian.org/foo.deb  404  Not Found [IP: 1.2.3.4 80]\n"],"offsets":[0],"origin":"direct regex","problem":{"details":{"error":"404  Not Found [IP: 1.2.3.4 80]","url":"http://deb.debian.org/foo.deb"},"kind":"apt-file-fetch-failure"}}),
+        );
+        assert_eq!(
+            apt(&["E: Failed to fetch http://deb.debian.org/foo.deb  Write error - No space left on device\n"]),
+            serde_json::json!({"lines":["E: Failed to fetch http://deb.debian.org/foo.deb  Write error - No space left on device\n"],"offsets":[0],"origin":"direct regex","problem":{"details":{},"kind":"no-space-on-device"}}),
+        );
+    }
+
+    #[test]
+    fn test_apt_failed_to_fetch_unparsed() {
+        assert_eq!(
+            apt(&["E: Failed to fetch http://deb.debian.org/foo.deb 404\n"]),
+            serde_json::json!({"lines":["E: Failed to fetch http://deb.debian.org/foo.deb 404\n"],"offsets":[0],"origin":"direct regex","problem":null}),
+        );
+    }
+
+    #[test]
+    fn test_apt_broken_packages() {
+        assert_eq!(
+            apt(&[
+                "foo\n",
+                " The following packages have unmet dependencies:  \n",
+                "E: Broken packages\n",
+            ]),
+            serde_json::json!({"lines":[" The following packages have unmet dependencies:  \n"],"offsets":[1],"origin":"direct match","problem":{"details":{"broken":null,"description":"The following packages have unmet dependencies:"},"kind":"apt-broken-packages"}}),
+        );
+    }
+
+    #[test]
+    fn test_apt_held_broken_packages() {
+        assert_eq!(
+            apt(&[
+                "The following packages have unmet dependencies:\n",
+                " sbuild-build-depends-main-dummy : Depends: libfoo-dev but it is not going to be installed\n",
+                "                                   Depends: libbar-dev (>= 1.0) but it is not installable\n",
+                "E: Unable to correct problems, you have held broken packages.\n",
+            ]),
+            serde_json::json!({"lines":[" sbuild-build-depends-main-dummy : Depends: libfoo-dev but it is not going to be installed\n","                                   Depends: libbar-dev (>= 1.0) but it is not installable\n","E: Unable to correct problems, you have held broken packages.\n"],"offsets":[1,2,3],"origin":"direct match","problem":{"details":{"broken":["libbar-dev (>= 1.0)","libfoo-dev"],"description":"E: Unable to correct problems, you have held broken packages."},"kind":"apt-broken-packages"}}),
+        );
+    }
+
+    #[test]
+    fn test_apt_held_broken_packages_none_listed() {
+        assert_eq!(
+            apt(&[
+                "foo\n",
+                "bar\n",
+                "E: Unable to correct problems, you have held broken packages.\n",
+            ]),
+            serde_json::json!({"lines":["E: Unable to correct problems, you have held broken packages.\n"],"offsets":[2],"origin":"direct match","problem":{"details":{"broken":[],"description":"E: Unable to correct problems, you have held broken packages."},"kind":"apt-broken-packages"}}),
+        );
+    }
+
+    #[test]
+    fn test_apt_missing_release_file() {
+        assert_eq!(
+            apt(&["E: The repository 'http://example.com unstable Release' does not have a Release file.\n"]),
+            serde_json::json!({"lines":["E: The repository 'http://example.com unstable Release' does not have a Release file.\n"],"offsets":[0],"origin":"direct regex","problem":{"details":{"url":"http://example.com unstable Release"},"kind":"missing-release-file"}}),
+        );
+    }
+
+    #[test]
+    fn test_apt_dpkg_deb_no_space() {
+        assert_eq!(
+            apt(&["dpkg-deb: error: unable to write file '/foo': No space left on device\n"]),
+            serde_json::json!({"lines":["dpkg-deb: error: unable to write file '/foo': No space left on device\n"],"offsets":[0],"origin":"direct regex","problem":{"details":{},"kind":"no-space-on-device"}}),
+        );
+    }
+
+    #[test]
+    fn test_apt_not_enough_free_space() {
+        assert_eq!(
+            apt(&["E: You don't have enough free space in /var/cache/apt/archives/.\n"]),
+            serde_json::json!({"lines":["E: You don't have enough free space in /var/cache/apt/archives/.\n"],"offsets":[0],"origin":"direct regex","problem":{"details":{},"kind":"no-space-on-device"}}),
+        );
+    }
+
+    #[test]
+    fn test_apt_generic_error_latest_wins() {
+        assert_eq!(
+            apt(&["E: first\n", "foo\n", "E: second\n", "bar\n"]),
+            serde_json::json!({"lines":["E: second\n"],"offsets":[2],"origin":"direct regex","problem":null}),
+        );
+    }
+
+    #[test]
+    fn test_apt_specific_error_before_generic() {
+        assert_eq!(
+            apt(&["E: Unable to locate package foo\n", "E: second\n"]),
+            serde_json::json!({"lines":["E: Unable to locate package foo\n"],"offsets":[0],"origin":"direct regex","problem":{"details":{"package":"foo"},"kind":"apt-package-unknown"}}),
+        );
+    }
+
+    #[test]
+    fn test_apt_unable_to_locate_package() {
+        assert_eq!(
+            apt(&["E: Unable to locate package libfoo-dev\n"]),
+            serde_json::json!({"lines":["E: Unable to locate package libfoo-dev\n"],"offsets":[0],"origin":"direct regex","problem":{"details":{"package":"libfoo-dev"},"kind":"apt-package-unknown"}}),
+        );
+    }
+
+    #[test]
+    fn test_apt_write_error() {
+        assert_eq!(
+            apt(&["E: Write error - write (28: No space left on device)\n"]),
+            serde_json::json!({"lines":["E: Write error - write (28: No space left on device)\n"],"offsets":[0],"origin":"direct regex","problem":{"details":{},"kind":"no-space-on-device"}}),
+        );
+        assert_eq!(
+            apt(&[
+                "E: Unable to locate package foo\n",
+                "E: Write error - write (28: No space left on device)\n",
+            ]),
+            serde_json::json!({"lines":["E: Write error - write (28: No space left on device)\n"],"offsets":[1],"origin":"direct regex","problem":{"details":{},"kind":"no-space-on-device"}}),
+        );
+    }
+
+    #[test]
+    fn test_apt_dpkg_error() {
+        assert_eq!(
+            apt(&["dpkg: error: cannot write '/var/lib/dpkg/status': No space left on device\n"]),
+            serde_json::json!({"lines":["dpkg: error: cannot write '/var/lib/dpkg/status': No space left on device\n"],"offsets":[0],"origin":"direct regex","problem":{"details":{},"kind":"no-space-on-device"}}),
+        );
+        assert_eq!(
+            apt(&["dpkg: error: something else\n"]),
+            serde_json::json!({"lines":["dpkg: error: something else\n"],"offsets":[0],"origin":"direct regex","problem":{"details":{"msg":"something else"},"kind":"dpkg-error"}}),
+        );
+    }
+
+    #[test]
+    fn test_apt_dpkg_error_processing_package() {
+        assert_eq!(
+            apt(&[
+                "dpkg: error processing package foo (--configure):\n",
+                " installed foo package post-installation script subprocess returned error exit status 1\n",
+            ]),
+            serde_json::json!({"lines":[" installed foo package post-installation script subprocess returned error exit status 1\n"],"offsets":[1],"origin":"direct regex","problem":{"details":{"msg":"processing package foo (--configure)"},"kind":"dpkg-error"}}),
+        );
+    }
+
+    #[test]
+    fn test_apt_cannot_copy_extracted_data() {
+        assert_eq!(
+            apt(&[
+                "foo\n",
+                "dpkg-deb (subprocess): cannot copy extracted data for './usr/lib/foo.so' to '/usr/lib/foo.so.dpkg-new': failed to write (No space left on device)\n",
+            ]),
+            serde_json::json!({"lines":["dpkg-deb (subprocess): cannot copy extracted data for './usr/lib/foo.so' to '/usr/lib/foo.so.dpkg-new': failed to write (No space left on device)\n"],"offsets":[1],"origin":"direct regex","problem":{"details":{},"kind":"no-space-on-device"}}),
+        );
+    }
+
+    #[test]
+    fn test_apt_forward_no_space_overrides_generic() {
+        assert_eq!(
+            apt(&[
+                "E: something\n",
+                " foo: No space left on device\n",
+                " bar: No space left on device\n"
+            ]),
+            serde_json::json!({"lines":[" foo: No space left on device\n"],"offsets":[1],"origin":"direct regex","problem":{"details":{},"kind":"no-space-on-device"}}),
+        );
+    }
+
+    #[test]
+    fn test_apt_backward_scan_is_bounded() {
+        let mut lines = vec!["E: Unable to locate package libfoo-dev\n"];
+        lines.extend(std::iter::repeat_n("filler\n", super::BACKWARD_LOOK_BACK - 1));
+        assert_eq!(
+            apt(&lines),
+            serde_json::json!({"lines":["E: Unable to locate package libfoo-dev\n"],"offsets":[0],"origin":"direct regex","problem":{"details":{"package":"libfoo-dev"},"kind":"apt-package-unknown"}})
+        );
+        lines.push("filler\n");
+        assert_eq!(apt(&lines), serde_json::json!(null));
+    }
+
+    #[test]
+    fn test_apt_forward_scan_is_not_limited() {
+        let mut lines = vec![" foo: No space left on device\n"];
+        lines.extend(std::iter::repeat_n("filler\n", super::BACKWARD_LOOK_BACK + 10));
+        assert_eq!(
+            apt(&lines),
+            serde_json::json!({"lines":[" foo: No space left on device\n"],"offsets":[0],"origin":"direct regex","problem":{"details":{},"kind":"no-space-on-device"}})
         );
     }
 }
