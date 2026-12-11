@@ -1404,6 +1404,10 @@ lazy_static::lazy_static! {
         |m| Ok(Some(Box::new(MissingRubyGem::simple(m.get(1).unwrap().as_str().to_string()))))
     ),
     regex_line_matcher!(
+        r"ERROR:  Could not find a valid gem \'([^\']+)\' \(([^)]+)\) .*in any repository",
+        ruby_missing_gem
+    ),
+    regex_line_matcher!(
         r"[^:]+:[0-9]+:in \`to_specs\': Could not find \'(.*)\' \(([^)]+)\) among [0-9]+ total gem\(s\) \(Gem::MissingSpecError\)",
         ruby_missing_gem
     ),
@@ -1725,7 +1729,7 @@ lazy_static::lazy_static! {
         r".*.rb:[0-9]+:in `require\': cannot load such file -- (.*) \(LoadError\)",
         |m| Ok(Some(Box::new(MissingRubyFile::new(m.get(1).unwrap().as_str().to_string()))))
     ),
-    regex_line_matcher!(r"LoadError: cannot load such file -- (.*)", |m| Ok(Some(Box::new(MissingRubyFile::new(m.get(1).unwrap().as_str().to_string()))))),
+    regex_line_matcher!(r"LoadError: cannot load such file -- (\S+)", |m| Ok(Some(Box::new(MissingRubyFile::new(m.get(1).unwrap().as_str().to_string()))))),
     regex_line_matcher!(r"  cannot load such file -- (.*)", |m| Ok(Some(Box::new(MissingRubyFile::new(m.get(1).unwrap().as_str().to_string()))))),
     // TODO(jelmer): This is a fairly generic string; perhaps combine with other checks for ruby?
     regex_line_matcher!(r"File does not exist: ([a-z/]+)$", |m| Ok(Some(Box::new(MissingRubyFile::new(m.get(1).unwrap().as_str().to_string()))))),
@@ -3986,6 +3990,11 @@ mod tests {
             1,
             Some(MissingFile::new("/usr/lib/nodejs/requirejs/text.js".into())),
         );
+        assert_match(
+            vec!["LoadError: cannot load such file -- rubocop/rake_task (LoadError)"],
+            1,
+            Some(MissingRubyFile::new("rubocop/rake_task".to_owned())),
+        );
     }
 
     #[test]
@@ -5212,6 +5221,13 @@ mod tests {
             ],
             1,
             Some(MissingRubyGem::new("rdoc".to_owned(), Some("0.a".to_owned()))),
+        );
+        assert_match(
+            vec![
+                "ERROR:  Could not find a valid gem 'winrm-fs' (~> 1.3, >= 1.3.2) (required by 'evil-winrm-4.1.gem' (>= 0)) in any repository"
+            ],
+            1,
+            Some(MissingRubyGem::new("winrm-fs".to_owned(), Some("1.3.2".to_owned()))),
         );
     }
 
