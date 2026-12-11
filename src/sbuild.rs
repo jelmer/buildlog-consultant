@@ -264,7 +264,7 @@ impl SbuildLog {
     }
 
     /// Get the lines of a section, if it exists.
-    pub fn get_section_lines(&self, title: Option<&str>) -> Option<Vec<&str>> {
+    pub fn get_section_lines(&self, title: Option<&str>) -> Option<Vec<&[u8]>> {
         self.get_section(title).map(|s| s.lines())
     }
 
@@ -292,8 +292,8 @@ impl SbuildLog {
     /// An optional `Summary` structure containing build metadata, or an error
     /// if the Summary section could not be parsed
     pub fn summary(&self) -> Result<Option<Summary>, Error> {
-        self.get_section_lines(Some("Summary"))
-            .map(|lines| parse_summary(lines.as_slice()))
+        self.get_section(Some("Summary"))
+            .map(|section| section.with_text_lines(parse_summary))
             .transpose()
     }
 }
@@ -327,7 +327,7 @@ impl FromStr for SbuildLog {
 ///
 /// This structure represents a section of an sbuild log file, identified by
 /// its title, line offsets, and content.
-#[derive(Debug, Clone)]
+#[derive(Clone)]
 pub struct SbuildLogSection {
     /// The title of the section, if any.
     pub title: Option<String>,
@@ -335,17 +335,49 @@ pub struct SbuildLogSection {
     /// The starting and ending line offsets of the section in the original log.
     pub offsets: (usize, usize),
 
-    /// The lines of text in the section.
-    pub lines: Vec<String>,
+    /// The lines of the section, as the bytes read from the log.
+    pub lines: Vec<Vec<u8>>,
+}
+
+// Not derived, to show the lines as text rather than as lists of numbers.
+impl std::fmt::Debug for SbuildLogSection {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        let lines: Vec<_> = self
+            .lines
+            .iter()
+            .map(|line| match std::str::from_utf8(line) {
+                Ok(text) => format!("{text:?}"),
+                Err(_) => format!("b\"{}\"", line.escape_ascii()),
+            })
+            .collect();
+        f.debug_struct("SbuildLogSection")
+            .field("title", &self.title)
+            .field("offsets", &self.offsets)
+            .field("lines", &format_args!("[{}]", lines.join(", ")))
+            .finish()
+    }
 }
 
 impl SbuildLogSection {
-    /// Returns the lines in this section as string slices.
+    /// Returns the lines in this section, as the bytes read from the log.
     ///
     /// # Returns
-    /// A vector of string slices, one for each line in the section
-    pub fn lines(&self) -> Vec<&str> {
-        self.lines.iter().map(|x| x.as_str()).collect()
+    /// A vector of byte slices, one for each line in the section
+    pub fn lines(&self) -> Vec<&[u8]> {
+        self.lines.iter().map(|x| x.as_slice()).collect()
+    }
+
+    /// Calls `f` with the lines in this section as text.
+    ///
+    /// Bytes that are not UTF-8 are U+FFFD in the text. Offsets into the text
+    /// lines are also offsets into [`Self::lines`], which has the bytes.
+    pub fn with_text_lines<T>(&self, f: impl FnOnce(&[&str]) -> T) -> T {
+        let text: Vec<_> = self
+            .lines
+            .iter()
+            .map(|x| String::from_utf8_lossy(x))
+            .collect();
+        f(&text.iter().map(|x| x.as_ref()).collect::<Vec<_>>())
     }
 }
 
@@ -392,44 +424,42 @@ pub fn parse_sbuild_log<R: BufRead>(
     let mut title: Option<String> = None;
 
     // Separator line (78 '-' characters, bookended by '+').
-    let sep = "+".to_string() + &"-".repeat(78) + "+";
+    let sep = format!("+{}+", "-".repeat(78)).into_bytes();
     let mut lineno = 0;
 
     // We'll store our sections in this Vec and return it as an iterator at the end.
     let mut sections = Vec::new();
 
     loop {
-        let mut line = String::new();
+        let mut line = Vec::new();
 
         // Read a line from the file. Break if EOF.
-        if reader.read_line(&mut line)? == 0 {
+        if reader.read_until(b'\n', &mut line)? == 0 {
             break;
         }
 
         lineno += 1;
 
-        // Trim trailing whitespace and newline characters.
-        let line_trimmed = line.trim().to_string();
-
-        if line_trimmed == sep {
+        if line.trim_ascii() == sep {
             // Read next two lines
-            let mut l1 = String::new();
-            let mut l2 = String::new();
+            let mut l1 = Vec::new();
+            let mut l2 = Vec::new();
 
-            reader.read_line(&mut l1)?;
-            reader.read_line(&mut l2)?;
+            reader.read_until(b'\n', &mut l1)?;
+            reader.read_until(b'\n', &mut l2)?;
 
             lineno += 2;
 
             // Trim trailing whitespace and newline characters.
-            let l1_trimmed = l1.trim();
-            let l2_trimmed = l2.trim();
+            // A title that is not UTF-8 is kept as lines, like any other text.
+            let l1_trimmed = std::str::from_utf8(&l1).unwrap_or_default().trim();
+            let l2_trimmed = l2.trim_ascii();
 
             if l1_trimmed.starts_with('|') && l1_trimmed.ends_with('|') && l2_trimmed == sep {
                 let mut end_offset = lineno - 3;
 
                 // Drop trailing empty lines
-                while lines.last() == Some(&"\n".to_string()) {
+                while lines.last().is_some_and(|line| line == b"\n") {
                     lines.pop();
                     end_offset -= 1;
                 }
@@ -917,14 +947,15 @@ pub fn find_failure_fetch_src(
     };
     let section_lines = section.lines();
     let section_lines = match section_lines.split_first() {
-        Some((first, rest)) if first.trim().is_empty() => rest,
+        Some((first, rest)) if first.trim_ascii().is_empty() => rest,
         _ => &section_lines[..],
     };
-    if section_lines.len() == 1 && section_lines[0].starts_with("E: Could not find ") {
-        let Some(lines) = sbuildlog.get_section_lines(None) else {
+    if section_lines.len() == 1 && section_lines[0].starts_with(b"E: Could not find ") {
+        let Some(preamble) = sbuildlog.get_section(None) else {
             return Ok(None);
         };
-        let (r#match, error) = Failure::split(find_preamble_failure_description(&lines)?);
+        let (r#match, error) =
+            Failure::split(preamble.with_text_lines(find_preamble_failure_description)?);
         return Ok(Some(SbuildFailure {
             stage: Some("unpack".to_string()),
             description: error.as_ref().map(|x| x.to_string()),
@@ -934,7 +965,8 @@ pub fn find_failure_fetch_src(
             phase: None,
         }));
     }
-    let (r#match, error) = Failure::split(crate::apt::find_apt_get_failure(&section.lines()));
+    let (r#match, error) =
+        Failure::split(section.with_text_lines(crate::apt::find_apt_get_failure));
     let description = format!("build failed stage {}", failed_stage);
     Ok(Some(SbuildFailure {
         stage: Some(failed_stage.to_string()),
@@ -962,7 +994,7 @@ pub fn find_failure_create_session(
     failed_stage: &str,
 ) -> Option<SbuildFailure> {
     let section = sbuildlog.get_section(None)?;
-    let (r#match, error) = Failure::split(find_creation_session_error(&section.lines()));
+    let (r#match, error) = Failure::split(section.with_text_lines(find_creation_session_error));
     let phase = Phase::CreateSession;
     let description = format!("build failed stage {}", failed_stage);
     Some(SbuildFailure {
@@ -1034,7 +1066,8 @@ pub fn find_failure_unpack(
 ) -> Result<Option<SbuildFailure>, Error> {
     let section = sbuildlog.get_section(Some("build"));
     if let Some(section) = section {
-        let (r#match, error) = Failure::split(find_preamble_failure_description(&section.lines())?);
+        let (r#match, error) =
+            Failure::split(section.with_text_lines(find_preamble_failure_description)?);
         if let Some(error) = error {
             return Ok(Some(SbuildFailure {
                 stage: Some(failed_stage.to_string()),
@@ -1074,9 +1107,10 @@ pub fn find_failure_build(
 ) -> Result<Option<SbuildFailure>, Error> {
     let phase = Phase::Build;
     let (section, r#match, error) = if let Some(section) = sbuildlog.get_section(Some("build")) {
-        let lines_ref = section.lines();
-        let (section_lines, _files) = strip_build_tail(&lines_ref, None);
-        let (r#match, error) = Failure::split(find_build_failure_description(section_lines)?);
+        let (r#match, error) = Failure::split(section.with_text_lines(|lines| {
+            let (section_lines, _files) = strip_build_tail(lines, None);
+            find_build_failure_description(section_lines)
+        })?);
         (Some(section), r#match, error)
     } else {
         (None, None, None)
@@ -1184,8 +1218,9 @@ fn find_arch_check_failure_description(lines: &[&str]) -> Option<Failure> {
 /// An optional SbuildFailure structure with information about the failure
 pub fn find_failure_arch_check(sbuildlog: &SbuildLog, failed_stage: &str) -> Option<SbuildFailure> {
     let section = sbuildlog.get_section(Some("check architectures"));
-    let (r#match, error) =
-        Failure::split(section.and_then(|s| find_arch_check_failure_description(&s.lines())));
+    let (r#match, error) = Failure::split(
+        section.and_then(|s| s.with_text_lines(find_arch_check_failure_description)),
+    );
     let description = if let Some(error) = error.as_ref() {
         error.to_string()
     } else {
@@ -1220,7 +1255,8 @@ pub fn find_failure_check_space(
     let Some(section) = sbuildlog.get_section(Some("cleanup")) else {
         return Ok(None);
     };
-    let (r#match, error) = Failure::split(find_check_space_failure_description(&section.lines())?);
+    let (r#match, error) =
+        Failure::split(section.with_text_lines(find_check_space_failure_description)?);
     let description = if let Some(ref error) = error {
         error.to_string()
     } else {
@@ -1246,6 +1282,15 @@ pub const DOSE3_SECTION: &str = "install dose3 build dependencies (aspcud-based 
 pub const APTITUDE_DOSE3_SECTION: &str =
     "install dose3 build dependencies (aptitude-based resolver)";
 
+fn find_dose3_failure(lines: &[&str]) -> Result<Option<Failure>, Error> {
+    let Some((offsets, output)) = crate::apt::find_cudf_output(lines)? else {
+        return Ok(None);
+    };
+    let error = crate::apt::error_from_dose3_reports(output.report.as_slice())?;
+    let r#match = crate::MultiLineMatch::from_lines(lines, offsets, None);
+    Ok(Some(Failure::new(r#match, error)))
+}
+
 /// Examines sbuild logs for dependency installation failures.
 ///
 /// This function looks for failures during the dependency installation phase,
@@ -1263,35 +1308,22 @@ pub fn find_install_deps_failure_description(
 ) -> Result<SectionFailure<'_>, Error> {
     let dose3_section = [DOSE3_SECTION, APTITUDE_DOSE3_SECTION]
         .into_iter()
-        .find_map(|title| Some((title, sbuildlog.get_section_lines(Some(title))?)));
-    if let Some((dose3_section, dose3_lines)) = dose3_section {
-        let dose3 = crate::apt::find_cudf_output(&dose3_lines)?;
-        if let Some((dose3_offsets, dose3_output)) = dose3 {
-            let error = crate::apt::error_from_dose3_reports(dose3_output.report.as_slice())?;
-            let r#match = crate::MultiLineMatch::from_lines(&dose3_lines, dose3_offsets, None);
+        .find_map(|title| Some((title, sbuildlog.get_section(Some(title))?)));
+    if let Some((title, dose3_section)) = dose3_section {
+        if let Some(failure) = dose3_section.with_text_lines(find_dose3_failure)? {
             return Ok(SectionFailure {
-                section: Some(dose3_section),
-                failure: Some(Failure::new(r#match, error)),
+                section: Some(title),
+                failure: Some(failure),
             });
         }
     }
 
     const SECTION: &str = "Install package build dependencies";
-    let build_dependencies_lines = sbuildlog.get_section_lines(Some(SECTION));
-    if let Some(build_dependencies_lines) = build_dependencies_lines {
-        let dose3 = crate::apt::find_cudf_output(&build_dependencies_lines)?;
-        if let Some((dose3_offsets, dose3_output)) = dose3 {
-            let error = crate::apt::error_from_dose3_reports(dose3_output.report.as_slice())?;
-            let r#match =
-                crate::MultiLineMatch::from_lines(&build_dependencies_lines, dose3_offsets, None);
-            return Ok(SectionFailure {
-                section: Some(SECTION),
-                failure: Some(Failure::new(r#match, error)),
-            });
-        }
+    if let Some(section) = sbuildlog.get_section(Some(SECTION)) {
+        let dose3 = section.with_text_lines(find_dose3_failure)?;
         return Ok(SectionFailure {
             section: Some(SECTION),
-            failure: crate::apt::find_apt_get_failure(&build_dependencies_lines),
+            failure: dose3.or_else(|| section.with_text_lines(crate::apt::find_apt_get_failure)),
         });
     }
 
@@ -1303,7 +1335,7 @@ pub fn find_install_deps_failure_description(
             "install (.*) build dependencies.*",
             &section.title.as_ref().unwrap().to_lowercase()
         ) {
-            if let Some(failure) = crate::apt::find_apt_get_failure(&section.lines()) {
+            if let Some(failure) = section.with_text_lines(crate::apt::find_apt_get_failure) {
                 return Ok(SectionFailure {
                     section: section.title.as_deref(),
                     failure: Some(failure),
@@ -1400,11 +1432,11 @@ pub fn find_failure_autopkgtest(
     };
     let section = sbuildlog.get_section(Some(focus_section));
     let (description, error, r#match, phase) = if let Some(section) = section {
-        let (failure, testname, description) =
-            crate::autopkgtest::find_autopkgtest_failure_description(&section.lines())?
-                .map_or((None, None, None), |f| {
-                    (Some(f.failure), f.testname, f.description)
-                });
+        let (failure, testname, description) = section
+            .with_text_lines(crate::autopkgtest::find_autopkgtest_failure_description)?
+            .map_or((None, None, None), |f| {
+                (Some(f.failure), f.testname, f.description)
+            });
         let (r#match, error) = Failure::split(failure);
         let description = description.or_else(|| error.as_ref().map(|x| x.to_string()));
         // testname is None when the testbed dies before any test runs;
@@ -1448,7 +1480,8 @@ pub fn worker_failure_from_sbuild_log(sbuildlog: &SbuildLog) -> Result<SbuildFai
         == vec![None]
     {
         let section = sbuildlog.sections().next().unwrap();
-        let (r#match, error) = Failure::split(find_preamble_failure_description(&section.lines())?);
+        let (r#match, error) =
+            Failure::split(section.with_text_lines(find_preamble_failure_description)?);
         if let Some(error) = error {
             return Ok(SbuildFailure {
                 stage: Some("unpack".to_string()),
@@ -1516,11 +1549,11 @@ pub fn worker_failure_from_sbuild_log(sbuildlog: &SbuildLog) -> Result<SbuildFai
         == vec![None]
     {
         let s = sbuildlog.sections().next().unwrap();
-        (r#match, error) = Failure::split(find_preamble_failure_description(&s.lines())?);
+        (r#match, error) = Failure::split(s.with_text_lines(find_preamble_failure_description)?);
         if let Some(error) = error.as_ref() {
             description = Some(error.to_string());
         } else {
-            (r#match, error) = Failure::split(find_build_failure_description(&s.lines())?);
+            (r#match, error) = Failure::split(s.with_text_lines(find_build_failure_description)?);
             if let Some(r#match) = r#match.as_ref() {
                 description = Some(r#match.line().trim_end_matches('\n').to_string());
             }
@@ -1530,7 +1563,7 @@ pub fn worker_failure_from_sbuild_log(sbuildlog: &SbuildLog) -> Result<SbuildFai
             // a more identifiable cause (uscan failures, missing tarballs,
             // etc.).
             if error.is_none() {
-                if let Some((e, d)) = crate::brz::find_brz_build_error(&s.lines())? {
+                if let Some((e, d)) = s.with_text_lines(crate::brz::find_brz_build_error)? {
                     if e.is_some() {
                         description = Some(d.to_string());
                         error = e;
@@ -1883,7 +1916,8 @@ Fail-Stage: explain-bd-uninstallable
             vec![(None, (0, 1)), (Some("Build".to_string()), (4, 5))]
         );
 
-        let log: SbuildLog = "start\n/bin/sh: 1: cmake: not found\n".parse().unwrap();
+        let bytes = b"start \xe1\n/bin/sh: 1: cmake: not found\n";
+        let log = SbuildLog::try_from(BufReader::new(&bytes[..])).unwrap();
         let failure = worker_failure_from_sbuild_log(&log).unwrap();
         assert_eq!(
             failure.error.as_deref(),
@@ -1891,8 +1925,9 @@ Fail-Stage: explain-bd-uninstallable
                 command: "cmake".to_owned()
             } as &dyn Problem)
         );
-        let lineno = failure.section.unwrap().offsets.0 + failure.r#match.unwrap().lineno();
-        assert_eq!(lineno, 2);
+        let section = failure.section.unwrap();
+        assert_eq!(section.lines().concat(), bytes);
+        assert_eq!(section.offsets.0 + failure.r#match.unwrap().lineno(), 2);
     }
 
     struct FailingReader;
@@ -1924,19 +1959,19 @@ Fail-Stage: explain-bd-uninstallable
             SbuildLogSection {
                 title: Some("Section1".to_string()),
                 offsets: (1, 5),
-                lines: vec!["Line1".to_string(), "Line2".to_string()],
+                lines: vec!["Line1".into(), "Line2".into()],
             },
             SbuildLogSection {
                 title: Some("Section2".to_string()),
                 offsets: (6, 10),
-                lines: vec!["Line3".to_string(), "Line4".to_string()],
+                lines: vec!["Line3".into(), "Line4".into()],
             },
         ];
         let log = SbuildLog(sections);
 
         let section = log.get_section(Some("Section1"));
         assert!(section.is_some());
-        assert_eq!(section.unwrap().lines, vec!["Line1", "Line2"]);
+        assert_eq!(section.unwrap().lines, vec![b"Line1", b"Line2"]);
 
         let section = log.get_section(Some("NonExistent"));
         assert!(section.is_none());
@@ -1989,12 +2024,12 @@ Fail-Stage: explain-bd-uninstallable
             SbuildLogSection {
                 title: Some("Build".to_string()),
                 offsets: (1, 5),
-                lines: vec!["dpkg-buildpackage: error: …".to_string()],
+                lines: vec!["dpkg-buildpackage: error: …".into()],
             },
             SbuildLogSection {
                 title: Some("Fetch source files".to_string()),
                 offsets: (6, 10),
-                lines: vec!["fetched".to_string()],
+                lines: vec!["fetched".into()],
             },
         ];
         let log = SbuildLog(sections);
@@ -2034,17 +2069,17 @@ Fail-Stage: explain-bd-uninstallable
         let sections = vec![SbuildLogSection {
             title: Some("Cleanup".to_string()),
             offsets: (1, 3),
-            lines: vec!["line1".to_string(), "line2".to_string()],
+            lines: vec!["line1".into(), "line2".into()],
         }];
         let log = SbuildLog(sections);
 
         assert_eq!(
             log.get_section_lines(Some("cleanup")),
-            Some(vec!["line1", "line2"])
+            Some(vec![&b"line1"[..], &b"line2"[..]])
         );
         assert_eq!(
             log.get_section_lines(Some("CLEANUP")),
-            Some(vec!["line1", "line2"])
+            Some(vec![&b"line1"[..], &b"line2"[..]])
         );
         assert_eq!(log.get_section_lines(Some("nope")), None);
     }
@@ -2060,25 +2095,25 @@ Fail-Stage: explain-bd-uninstallable
             SbuildLogSection {
                 title: None,
                 offsets: (1, 2),
-                lines: vec!["preamble".to_string()],
+                lines: vec!["preamble".into()],
             },
             SbuildLogSection {
                 title: Some("Build".to_string()),
                 offsets: (3, 4),
-                lines: vec!["building".to_string()],
+                lines: vec!["building".into()],
             },
         ];
         let log = SbuildLog(sections);
 
         let preamble = log.get_section(None).expect("unnamed section");
         assert_eq!(preamble.title, None);
-        assert_eq!(preamble.lines, vec!["preamble".to_string()]);
+        assert_eq!(preamble.lines, vec![b"preamble"]);
 
         // A `Some(_)` lookup must not match an unnamed section.
         let only_unnamed = SbuildLog(vec![SbuildLogSection {
             title: None,
             offsets: (1, 1),
-            lines: vec!["x".to_string()],
+            lines: vec!["x".into()],
         }]);
         assert!(only_unnamed.get_section(Some("anything")).is_none());
     }
@@ -2093,18 +2128,18 @@ Fail-Stage: explain-bd-uninstallable
             SbuildLogSection {
                 title: Some("Build".to_string()),
                 offsets: (1, 5),
-                lines: vec!["first".to_string()],
+                lines: vec!["first".into()],
             },
             SbuildLogSection {
                 title: Some("BUILD".to_string()),
                 offsets: (6, 10),
-                lines: vec!["second".to_string()],
+                lines: vec!["second".into()],
             },
         ];
         let log = SbuildLog(sections);
 
         let hit = log.get_section(Some("build")).expect("a match");
-        assert_eq!(hit.lines, vec!["first".to_string()]);
+        assert_eq!(hit.lines, vec![b"first"]);
         assert_eq!(hit.offsets, (1, 5));
     }
 
@@ -2134,13 +2169,13 @@ Fail-Stage: explain-bd-uninstallable
         let sections = vec![SbuildLogSection {
             title: Some("Section1".to_string()),
             offsets: (1, 5),
-            lines: vec!["Line1".to_string(), "Line2".to_string()],
+            lines: vec!["Line1".into(), "Line2".into()],
         }];
         let log = SbuildLog(sections);
 
         let lines = log.get_section_lines(Some("Section1"));
         assert!(lines.is_some());
-        assert_eq!(lines.unwrap(), vec!["Line1", "Line2"]);
+        assert_eq!(lines.unwrap(), vec![b"Line1", b"Line2"]);
     }
 
     #[test]
@@ -2207,10 +2242,10 @@ Line4
         assert_eq!(log.section_titles(), vec!["Section1", "Section2"]);
 
         let section1 = log.get_section(Some("Section1")).unwrap();
-        assert_eq!(section1.lines(), vec!["Line1\n", "Line2\n"]);
+        assert_eq!(section1.lines(), vec![b"Line1\n", b"Line2\n"]);
 
         let section2 = log.get_section(Some("Section2")).unwrap();
-        assert_eq!(section2.lines(), vec!["Line3\n", "Line4\n"]);
+        assert_eq!(section2.lines(), vec![b"Line3\n", b"Line4\n"]);
     }
 
     #[test]
@@ -2225,11 +2260,11 @@ Line4
     #[test]
     fn test_find_failure_unpack_sets_phase() {
         let lines = vec![
-            "dpkg-source: info: local changes detected, the modified files are:".to_string(),
-            " setup.cfg".to_string(),
+            "dpkg-source: info: local changes detected, the modified files are:".into(),
+            " setup.cfg".into(),
             "dpkg-source: error: aborting due to unexpected upstream changes, see /tmp/foo.diff"
-                .to_string(),
-            "E: Failed to package source directory /build/area/foo-1.0".to_string(),
+                .into(),
+            "E: Failed to package source directory /build/area/foo-1.0".into(),
         ];
         let section = SbuildLogSection {
             title: Some("build".to_string()),
@@ -2253,7 +2288,7 @@ Line4
         let section = SbuildLogSection {
             title: Some("build".to_string()),
             offsets: (1, 1),
-            lines: vec!["something inscrutable went wrong".to_string()],
+            lines: vec!["something inscrutable went wrong".into()],
         };
         let log = SbuildLog(vec![section]);
         let failure = find_failure_unpack(&log, "unpack")
@@ -2288,7 +2323,7 @@ Line4
         let section = SbuildLogSection {
             title: Some("update chroot".to_string()),
             offsets: (1, 1),
-            lines: vec!["E: Failed to fetch http://deb.debian.org/debian/dists/sid/InRelease  Connection failed".to_string()],
+            lines: vec!["E: Failed to fetch http://deb.debian.org/debian/dists/sid/InRelease  Connection failed".into()],
         };
         let log = SbuildLog(vec![section]);
         let failure =
@@ -2309,8 +2344,8 @@ Line4
             title: Some("post build".to_string()),
             offsets: (1, 2),
             lines: vec![
-                "autopkgtest [01:50:23]: starting date and time: 2026-05-06 01:50:23+0000".to_string(),
-                "autopkgtest [01:50:23]: ERROR: testbed failure: eof from the virtualisation server".to_string(),
+                "autopkgtest [01:50:23]: starting date and time: 2026-05-06 01:50:23+0000".into(),
+                "autopkgtest [01:50:23]: ERROR: testbed failure: eof from the virtualisation server".into(),
             ],
         };
         let log = SbuildLog(vec![section]);
@@ -2349,9 +2384,9 @@ Line4
             title: Some("autopkgtest".to_string()),
             offsets: (1, 3),
             lines: vec![
-                "autopkgtest [10:00:00]: test command1: preparing testbed".to_string(),
-                "autopkgtest [10:00:01]: test command1: [-----------------------".to_string(),
-                "autopkgtest [10:00:02]: ERROR: testbed failure: eof from the virtualisation server".to_string(),
+                "autopkgtest [10:00:00]: test command1: preparing testbed".into(),
+                "autopkgtest [10:00:01]: test command1: [-----------------------".into(),
+                "autopkgtest [10:00:02]: ERROR: testbed failure: eof from the virtualisation server".into(),
             ],
         };
         let log = SbuildLog(vec![section]);
@@ -2374,14 +2409,12 @@ Line4
     #[test]
     fn test_worker_failure_falls_back_to_brz_parser_after_generic_match() {
         let lines = vec![
-            "Building using working tree".to_string(),
-            "Building package in normal mode".to_string(),
-            "Looking for upstream tarball in local branch.".to_string(),
-            "Using uscan to look for the upstream tarball.".to_string(),
-            "uscan warn: In debian/watch no matching files for version 1.2.0 in watch line"
-                .to_string(),
-            "brz: ERROR: UScan failed to run: In debian/watch no matching files for version 1.2.0 in watch line."
-                .to_string(),
+            "Building using working tree".into(),
+            "Building package in normal mode".into(),
+            "Looking for upstream tarball in local branch.".into(),
+            "Using uscan to look for the upstream tarball.".into(),
+            "uscan warn: In debian/watch no matching files for version 1.2.0 in watch line".into(),
+            "brz: ERROR: UScan failed to run: In debian/watch no matching files for version 1.2.0 in watch line.".into(),
         ];
         let section = SbuildLogSection {
             title: None,
@@ -2400,7 +2433,7 @@ Line4
     fn test_worker_failure_propagates_match_error() {
         let lines = vec![
             "E: Build killed with signal TERM after 99999999999999999999 minutes of inactivity"
-                .to_string(),
+                .into(),
         ];
         let section = SbuildLogSection {
             title: None,
@@ -2420,7 +2453,7 @@ Line4
         let section = SbuildLogSection {
             title: Some("build".to_string()),
             offsets: (1, 1),
-            lines: vec!["something inscrutable went wrong".to_string()],
+            lines: vec!["something inscrutable went wrong".into()],
         };
         let log = SbuildLog(vec![section]);
         let failure = find_failure_unpack(&log, "unpack")
