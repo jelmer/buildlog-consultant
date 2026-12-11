@@ -24,6 +24,8 @@ use debian_control::lossless::relations::{Entry, Relations};
 /// The failure, if one was found
 pub fn find_apt_get_failure(lines: &[&str]) -> Option<Failure> {
     let mut ret = None;
+    // sbuild's own summary line; apt's error, if any, comes before it.
+    let mut ret_is_sbuild_summary = false;
     for (lineno, line) in lines.enumerate_backward(Some(50)) {
         let line = line.trim_end_matches('\n');
         if line.starts_with("E: Failed to fetch ") {
@@ -123,7 +125,8 @@ pub fn find_apt_get_failure(lines: &[&str]) -> Option<Failure> {
                 Some(Box::new(NoSpaceOnDevice)),
             ));
         }
-        if line.starts_with("E: ") && ret.is_none() {
+        if line.starts_with("E: ") && (ret.is_none() || ret_is_sbuild_summary) {
+            ret_is_sbuild_summary = line == "E: apt-get update failed";
             ret = Some(Failure::new(
                 SingleLineMatch::from_lines(lines, lineno, Some("direct regex")),
                 None,
@@ -410,6 +413,14 @@ mod tests {
     #[test]
     fn test_vague() {
         assert_just_match(vec!["E: Stuff is broken"], 1);
+        assert_just_match(vec!["E: apt-get update failed"], 1);
+        assert_just_match(
+            vec![
+                "E: Release file for http://deb.example.org/debian/dists/sid/InRelease is not valid yet (invalid for another 1h 35min 28s). Updates for this repository will not be applied.",
+                "E: apt-get update failed",
+            ],
+            1,
+        );
     }
 
     #[test]
