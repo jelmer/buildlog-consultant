@@ -2797,7 +2797,7 @@ lazy_static::lazy_static! {
         r"\s*No (.*) version could be found in your system\.",
         |m| Ok(Some(Box::new(MissingVagueDependency::simple(m.get(1).unwrap().as_str()))))
     ),
-    regex_line_matcher!(r"You need (.+)", |m| Ok(Some(Box::new(MissingVagueDependency::simple(m.get(1).unwrap().as_str()))))),
+    regex_line_matcher!(r"^You need (.+)", |m| Ok(Some(Box::new(MissingVagueDependency::simple(m.get(1).unwrap().as_str()))))),
     regex_line_matcher!(
         r"configure: error: ([^ ]+) is needed",
         |m| Ok(Some(Box::new(MissingVagueDependency::simple(m.get(1).unwrap().as_str()))))
@@ -4097,6 +4097,22 @@ mod tests {
             vec!["gperf not found"],
             1,
             Some(MissingVagueDependency::simple("gperf")),
+        );
+        assert_match(
+            vec!["You need gperf"],
+            1,
+            Some(MissingVagueDependency::simple("gperf")),
+        );
+        assert_match(
+            vec![
+                "./configure: line 17631: intltool-update: command not found",
+                "checking for intltool >= 0.40.0...  found",
+                "configure: error: Your intltool is too old.  You need intltool 0.40.0 or later.",
+            ],
+            1,
+            Some(MissingCommand {
+                command: "intltool-update".to_owned(),
+            }),
         );
         assert_just_match(
             vec![
