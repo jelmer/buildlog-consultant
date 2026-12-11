@@ -121,7 +121,9 @@ pub fn main() -> Result<(), i8> {
         }
 
         if let (Some(m), Some(s)) = (failure.r#match.as_ref(), failure.section.as_ref()) {
-            buildlog_consultant::highlight_lines(&s.lines(), m.as_ref(), args.context);
+            s.with_text_lines(|lines| {
+                buildlog_consultant::highlight_lines(lines, m.as_ref(), args.context)
+            });
         } else {
             log::info!("No specific issue found");
         }
