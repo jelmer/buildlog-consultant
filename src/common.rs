@@ -1357,7 +1357,7 @@ lazy_static::lazy_static! {
     regex_line_matcher!(r"^E   IOError: \[Errno 2\] No such file or directory: \'(.*)\'", |m| file_not_found_maybe_executable(m.get(1).unwrap().as_str())),
     regex_line_matcher!("FAIL\t(.+\\/.+\\/.+)\t([0-9.]+)s", |_| Ok(None)),
     regex_line_matcher!(
-        r#"dh_(.*): Cannot find \(any matches for\) "(.*)" \(tried in (.*)\)"#,
+        r#"dh_(\w+): (?:warning: |error: )?Cannot find \(any matches for\) "(.*)" \(tried in (.*)\)"#,
         |m| Ok(Some(Box::new(DebhelperPatternNotFound {
             pattern: m.get(2).unwrap().as_str().to_string(),
             tool: m.get(1).unwrap().as_str().to_string(),
@@ -2457,7 +2457,7 @@ lazy_static::lazy_static! {
         |m| Ok(Some(Box::new(MissingDebianBuildDep { dep: m.get(3).unwrap().as_str().to_string() })))
     ),
     regex_line_matcher!(
-        r"^make\[[0-9]+\]: \*\*\* No rule to make target '(.*)', needed by '(.*)'\.  Stop\.$",
+        r"^make(?:\[[0-9]+\])?: \*\*\* No rule to make target '(.*)', needed by '(.*)'\.  Stop\.",
         |m| Ok(Some(Box::new(MissingMakeTarget::new(m.get(1).unwrap().as_str(), Some(m.get(2).unwrap().as_str())))))
     ),
     regex_line_matcher!(r#"make: \*\*\* No rule to make target \'(.*)\'\.  Stop\."#, |m| Ok(Some(Box::new(MissingMakeTarget::simple(m.get(1).unwrap().as_str()))))),
@@ -2831,7 +2831,7 @@ lazy_static::lazy_static! {
         regex_para_matcher!(r"Compatibility with CMake < (\S+) has been removed from CMake\.",
             |m| Ok(Some(Box::new(MinimumCMakeTooOld { minimum_version: m.get(1).unwrap().as_str().to_string() })))
         ),
-        regex_para_matcher!(r"Could NOT find (.*) \(missing:\s(.*)\)\s\(found\ssuitable\sversion\s.*",
+        regex_para_matcher!(r"Could NOT find ([^\s,]+).* \(missing:\s(.*)\)\s\(found\ssuitable\sversion\s.*",
             |m| Ok(Some(Box::new(MissingCMakeComponents{
                 name: m.get(1).unwrap().as_str().to_string(),
                 components: m.get(2).unwrap().as_str().split_whitespace().map(|s| s.to_string()).collect()})))
@@ -2850,7 +2850,7 @@ lazy_static::lazy_static! {
             }
         ),
         regex_para_matcher!(
-            r"Could NOT find (.*) \(missing: (.*)\)",
+            r"Could NOT find ([^\s,]+).* \(missing: (.*)\)",
             |m| {
                 let name = m.get(1).unwrap().as_str().to_string();
                 let components = m.get(2).unwrap().as_str().split_whitespace().map(|s| s.to_string()).collect();
@@ -3768,6 +3768,11 @@ mod tests {
             Some(MissingMakeTarget::new("/usr/share/blah/blah", Some("dan-nno.autopgen.bin"))),
         );
         assert_match(
+            vec!["make: *** No rule to make target 'config.status', needed by 'Makefile'.  Stop."],
+            1,
+            Some(MissingMakeTarget::new("config.status", Some("Makefile"))),
+        );
+        assert_match(
             vec![
                 "debian/rules:4: /usr/share/openstack-pkg-tools/pkgos.make: No such file or directory"
             ],
@@ -4671,6 +4676,17 @@ mod tests {
             1,
             Some(DebhelperPatternNotFound {
                 pattern: "server/etc/gnumed/gnumed-restore.conf".to_owned(),
+                tool: "install".to_owned(),
+                directories: vec![".".to_string(), "debian/tmp".to_string()],
+            }),
+        );
+        assert_match(
+            vec![
+                r#"dh_install: warning: Cannot find (any matches for) "usr/lib/*.so" (tried in ., debian/tmp)"#,
+            ],
+            1,
+            Some(DebhelperPatternNotFound {
+                pattern: "usr/lib/*.so".to_owned(),
                 tool: "install".to_owned(),
                 directories: vec![".".to_string(), "debian/tmp".to_string()],
             }),
@@ -6572,6 +6588,21 @@ dh_auto_configure: cd obj-x86_64-linux-gnu && cmake with args
                     "Wayland".into(),
                     "ModemManagerQt".into(),
                     "NetworkManagerQt".into(),
+                ],
+            }),
+        );
+        assert_match(
+            r#"""CMake Error at /usr/share/cmake-4.3/Modules/FindPackageHandleStandardArgs.cmake:290 (message):
+  Could NOT find OpenSSL, try to set the path to OpenSSL root folder in the
+  system variable OPENSSL_ROOT_DIR (missing: OPENSSL_CRYPTO_LIBRARY
+  OPENSSL_INCLUDE_DIR)
+"""#.split_inclusive('\n').collect::<Vec<&str>>(),
+            4,
+            Some(MissingCMakeComponents{
+                name: "OpenSSL".into(),
+                components: vec![
+                    "OPENSSL_CRYPTO_LIBRARY".into(),
+                    "OPENSSL_INCLUDE_DIR".into(),
                 ],
             }),
         );
