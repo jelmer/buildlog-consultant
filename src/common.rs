@@ -1695,7 +1695,7 @@ lazy_static::lazy_static! {
     regex_line_matcher!(r"Trying patch (.*) at level 1 \.\.\. 0 \.\.\. 2 \.\.\. failure.", |_| Ok(None)),
     // QMake
     regex_line_matcher!(r"Project ERROR: (.*) development package not found", pkg_config_missing),
-    regex_line_matcher!(r"Package \'(.*)\', required by \'(.*)\', not found\n", pkg_config_missing),
+    regex_line_matcher!(r"Package \'(.*)\', required by \'(.*)\', not found$", pkg_config_missing),
     regex_line_matcher!(r"pkg-config cannot find (.*)", pkg_config_missing),
     regex_line_matcher!(
         r"configure: error: .* not found: Package dependency requirement \'([^\']+)\' could not be satisfied.",
@@ -2827,7 +2827,7 @@ lazy_static::lazy_static! {
 }
 
 lazy_static::lazy_static! {
-    static ref CMAKE_ERROR_MATCHERS: MatcherGroup = MatcherGroup::new(vec![
+    static ref CMAKE_ERROR_MATCHERS: Vec<Box<RegexLineMatcher>> = vec![
         regex_para_matcher!(r"Compatibility with CMake < (\S+) has been removed from CMake\.",
             |m| Ok(Some(Box::new(MinimumCMakeTooOld { minimum_version: m.get(1).unwrap().as_str().to_string() })))
         ),
@@ -2941,7 +2941,7 @@ lazy_static::lazy_static! {
             |m| Ok(Some(Box::new(MissingLibrary { library: m.get(1).unwrap().as_str().to_string() })))
         ),
         regex_para_matcher!(
-            r"need (.*) of version (.*)",
+            r"need (.*) of version (.*)\n",
             |m| Ok(Some(Box::new(MissingVagueDependency{
                 name: m.get(1).unwrap().as_str().to_string(),
                 minimum_version: Some(m.get(2).unwrap().as_str().to_string()),
@@ -2982,13 +2982,13 @@ lazy_static::lazy_static! {
             |m| Ok(Some(Box::new(MissingVagueDependency::simple(m.get(1).unwrap().as_str()))))
         ),
         regex_para_matcher!(r"Python module (.*) not found\!", |m| Ok(Some(Box::new(MissingPythonModule::simple(m.get(1).unwrap().as_str().to_string()))))),
-        regex_para_matcher!(r"\s*could not find ([^\s]+)$", |m| Ok(Some(Box::new(MissingVagueDependency::simple(m.get(1).unwrap().as_str()))))),
+        regex_para_matcher!(r"\s*could not find ([^\s]+)\n$", |m| Ok(Some(Box::new(MissingVagueDependency::simple(m.get(1).unwrap().as_str()))))),
         regex_para_matcher!(
             r"Please install (.*) before installing (.*)\.",
             |m| Ok(Some(Box::new(MissingVagueDependency::simple(m.get(1).unwrap().as_str()))))
         ),
         regex_para_matcher!(
-            r"Please get (.*) from (www\..*)",
+            r"Please get (.*) from (www\..*)\n",
             |m| Ok(Some(Box::new(MissingVagueDependency {
                 name: m.get(1).unwrap().as_str().to_string(),
                 url: Some(m.get(2).unwrap().as_str().to_string()),
@@ -3067,7 +3067,7 @@ lazy_static::lazy_static! {
             |m| Ok(Some(Box::new(MissingVagueDependency::simple(m.get(1).unwrap().as_str()))))
         ),
         regex_para_matcher!(
-            r"(.*) requires (.*) ([0-9].*) or newer. See (https://.*)\s*",
+            r"(.*) requires (.*) ([0-9].*) or newer. See (https://.*)\n",
             |m| Ok(Some(Box::new(MissingVagueDependency {
                 name: m.get(2).unwrap().as_str().to_string(),
                 minimum_version: Some(m.get(3).unwrap().as_str().to_string()),
@@ -3086,7 +3086,7 @@ lazy_static::lazy_static! {
         ),
         regex_para_matcher!(r"(.*) requires (.*) to build", |m| Ok(Some(Box::new(MissingVagueDependency::simple(m.get(2).unwrap().as_str()))))),
         regex_para_matcher!(r"(.*) library missing", |m| Ok(Some(Box::new(MissingLibrary { library: m.get(1).unwrap().as_str().to_string() })))),
-        regex_para_matcher!(r"(.*) requires (.*)", |m| Ok(Some(Box::new(MissingVagueDependency::simple(m.get(2).unwrap().as_str()))))),
+        regex_para_matcher!(r"(.*) requires (.*)\n", |m| Ok(Some(Box::new(MissingVagueDependency::simple(m.get(2).unwrap().as_str()))))),
         regex_para_matcher!(r"Could not find ([A-Za-z-]+)", |m| Ok(Some(Box::new(MissingVagueDependency::simple(m.get(1).unwrap().as_str()))))),
         regex_para_matcher!(r"(.+) is required for (.*)\.", |m| Ok(Some(Box::new(MissingVagueDependency::simple(m.get(1).unwrap().as_str()))))),
         regex_para_matcher!(
@@ -3110,8 +3110,8 @@ lazy_static::lazy_static! {
             r"Could not find the ([^ ]+) external dependency\.",
             |m| Ok(Some(Box::new(MissingVagueDependency::simple(m.get(1).unwrap().as_str()))))
         ),
-        regex_para_matcher!(r"Couldn\'t find (.*)", |m| Ok(Some(Box::new(MissingVagueDependency::simple(m.get(1).unwrap().as_str()))))),
-    ]);
+        regex_para_matcher!(r"Couldn\'t find (.*)\n", |m| Ok(Some(Box::new(MissingVagueDependency::simple(m.get(1).unwrap().as_str()))))),
+    ];
 }
 
 #[derive(Debug, Clone)]
@@ -3143,7 +3143,11 @@ fn extract_cmake_error_lines<'a>(lines: &'a [&'a str], i: usize) -> (Vec<usize>,
     }
 
     // Dedent the error_lines using textwrap::dedent
-    let dedented_string = textwrap::dedent(&error_lines.join(""));
+    let error_text: String = error_lines
+        .iter()
+        .map(|l| format!("{}\n", l.trim_end_matches('\n')))
+        .collect();
+    let dedented_string = textwrap::dedent(&error_text);
     (linenos, dedented_string)
 }
 
@@ -3167,11 +3171,15 @@ impl Matcher for CMakeErrorMatcher {
 
         // The matchers run on the extracted error text, so report the offset
         // of the CMake error in the original log instead.
-        let problem = CMAKE_ERROR_MATCHERS
-            .extract_from_lines(&[&error_string], 0)
-            .map_err(|e| e.at_offset(offset))?
-            .and_then(|f| f.problem);
-        Ok(Some(Failure::new(r#match, problem)))
+        for matcher in CMAKE_ERROR_MATCHERS.iter() {
+            if let Some(problem) = matcher
+                .extract_from_line(&error_string)
+                .map_err(|e| e.at_offset(offset))?
+            {
+                return Ok(Some(Failure::new(r#match, problem)));
+            }
+        }
+        Ok(Some(Failure::new(r#match, None)))
     }
 }
 
@@ -3677,7 +3685,7 @@ pub fn find_build_failure_description(lines: &[&str]) -> Result<Option<Failure>,
             }
             if lineno + 1 < lines.len() {
                 if let Some((_, _pkg)) = lazy_regex::regex_captures!("^  Could not find a package configuration file provided by \"(.*)\" with any of the following names:", &(line.to_string() + " " + lines[lineno + 1].trim_start_matches(' ').trim_end_matches('\n'))) {
-                    if lines.get(lineno + 2) == Some(&"\n") {
+                    if lines.get(lineno + 2).is_some_and(|l| l.trim().is_empty()) {
                         let filenames = lines[lineno + 3..]
                             .iter()
                             .map(|l| l.trim())
@@ -3715,16 +3723,29 @@ mod tests {
         assert!(actual_err.is_none());
     }
 
+    /// Runs a check on the lines without and with newlines, as callers pass either.
+    fn check_with_and_without_newlines(lines: &[&str], check: impl Fn(&[&str])) {
+        for newline in ["", "\n"] {
+            let lines = lines
+                .iter()
+                .map(|l| l.trim_end_matches('\n').to_owned() + newline)
+                .collect::<Vec<_>>();
+            check(&lines.iter().map(|l| l.as_str()).collect::<Vec<_>>());
+        }
+    }
+
     fn assert_match(lines: Vec<&str>, lineno: usize, expected: Option<impl Problem + 'static>) {
-        let (r#match, actual_err) =
-            Failure::split(super::find_build_failure_description(&lines).unwrap());
-        let r#match = r#match.expect("no match found");
-        assert_eq!(&r#match.line(), &lines[lineno - 1]);
-        assert_eq!(lineno, r#match.lineno());
-        assert_eq!(
-            actual_err.as_ref().map(|x| x.as_ref()),
-            expected.as_ref().map(|x| x as &dyn Problem)
-        );
+        check_with_and_without_newlines(&lines, |lines| {
+            let (r#match, actual_err) =
+                Failure::split(super::find_build_failure_description(lines).unwrap());
+            let r#match = r#match.expect("no match found");
+            assert_eq!(&r#match.line(), &lines[lineno - 1]);
+            assert_eq!(lineno, r#match.lineno());
+            assert_eq!(
+                actual_err.as_ref().map(|x| x.as_ref()),
+                expected.as_ref().map(|x| x as &dyn Problem)
+            );
+        });
     }
 
     fn assert_match_error(lines: Vec<&str>, lineno: usize, message: &str, source: Option<&str>) {
@@ -3746,9 +3767,11 @@ mod tests {
         linenos: Option<Vec<usize>>,
         problem: Option<Box<dyn Problem>>,
     ) {
-        let (m, p) = Failure::split(super::find_build_failure_description(&lines).unwrap());
-        assert_eq!(m.as_ref().map(|m| m.linenos()), linenos);
-        assert_eq!(p.as_deref(), problem.as_deref());
+        check_with_and_without_newlines(&lines, |lines| {
+            let (m, p) = Failure::split(super::find_build_failure_description(lines).unwrap());
+            assert_eq!(m.as_ref().map(|m| m.linenos()), linenos);
+            assert_eq!(p.as_deref(), problem.as_deref());
+        });
     }
 
     #[test]
