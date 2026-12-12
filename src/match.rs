@@ -204,7 +204,7 @@ impl Matcher for RegexLineMatcher {
     fn extract_from_lines(&self, lines: &[&str], offset: usize) -> MatchResult {
         let line = lines[offset];
         if let Some(problem) = self
-            .extract_from_line(line)
+            .extract_from_line(line.trim_end_matches('\n'))
             .map_err(|e| e.or_offset(offset))?
         {
             let m = SingleLineMatch {
