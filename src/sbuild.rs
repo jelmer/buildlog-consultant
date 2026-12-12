@@ -1456,7 +1456,7 @@ pub fn worker_failure_from_sbuild_log(sbuildlog: &SbuildLog) -> Result<SbuildFai
                 error: Some(error),
                 section: Some(section.clone()),
                 r#match,
-                phase: None,
+                phase: Some(Phase::Unpack),
             });
         }
     }
@@ -2243,6 +2243,14 @@ Line4
         assert_eq!(failure.phase, Some(Phase::Unpack));
         assert_eq!(failure.stage.as_deref(), Some("unpack"));
         assert!(failure.error.is_some(), "preamble error attached");
+
+        let section = SbuildLogSection {
+            title: None,
+            offsets: (1, 1),
+            lines: vec!["dpkg-source: error: cannot parse Build-Depends field".to_string()],
+        };
+        let failure = worker_failure_from_sbuild_log(&SbuildLog(vec![section])).unwrap();
+        assert_eq!(failure.phase, Some(Phase::Unpack));
     }
 
     /// Even when `find_failure_unpack` cannot pin down a specific preamble
