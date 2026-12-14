@@ -1202,7 +1202,10 @@ mod tests {
     #[test]
     fn test_apt_backward_scan_is_bounded() {
         let mut lines = vec!["E: Unable to locate package libfoo-dev\n"];
-        lines.extend(std::iter::repeat_n("filler\n", super::BACKWARD_LOOK_BACK - 1));
+        lines.extend(std::iter::repeat_n(
+            "filler\n",
+            super::BACKWARD_LOOK_BACK - 1,
+        ));
         assert_eq!(
             apt(&lines),
             serde_json::json!({"lines":["E: Unable to locate package libfoo-dev\n"],"offsets":[0],"origin":"direct regex","problem":{"details":{"package":"libfoo-dev"},"kind":"apt-package-unknown"}})
@@ -1214,7 +1217,10 @@ mod tests {
     #[test]
     fn test_apt_forward_scan_is_not_limited() {
         let mut lines = vec![" foo: No space left on device\n"];
-        lines.extend(std::iter::repeat_n("filler\n", super::BACKWARD_LOOK_BACK + 10));
+        lines.extend(std::iter::repeat_n(
+            "filler\n",
+            super::BACKWARD_LOOK_BACK + 10,
+        ));
         assert_eq!(
             apt(&lines),
             serde_json::json!({"lines":[" foo: No space left on device\n"],"offsets":[0],"origin":"direct regex","problem":{"details":{},"kind":"no-space-on-device"}})
