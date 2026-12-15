@@ -734,11 +734,11 @@ lazy_static::lazy_static! {
                 minimum_version: None,
             })))
         }),
-        regex_line_matcher!(r"^[^:]+:\d+:\d+: fatal error: (.+\.h|.+\.hh|.+\.hpp): No such file or directory", |m| Ok(Some(Box::new(MissingCHeader { header: m.get(1).unwrap().as_str().to_string() })))),
-        regex_line_matcher!(r"^[^:]+:\d+:\d+: fatal error: (.+\.xpm): No such file or directory", file_not_found),
+        regex_line_matcher!(r"^[^:]+:\d+:\d+: fatal error: (.+?\.h|.+?\.hh|.+?\.hpp): No such file or directory", |m| Ok(Some(Box::new(MissingCHeader { header: m.get(1).unwrap().as_str().to_string() })))),
+        regex_line_matcher!(r"^[^:]+:\d+:\d+: fatal error: (.+?\.xpm): No such file or directory", file_not_found),
         regex_line_matcher!(r".*fatal: not a git repository \(or any parent up to mount point /\)", |_| Ok(Some(Box::new(VcsControlDirectoryNeeded { vcs: vec!["git".to_string()] })))),
         regex_line_matcher!(r".*fatal: not a git repository \(or any of the parent directories\): \.git", |_| Ok(Some(Box::new(VcsControlDirectoryNeeded { vcs: vec!["git".to_string()] })))),
-        regex_line_matcher!(r"[^:]+\.[ch]:\d+:\d+: fatal error: (.+): No such file or directory", |m| Ok(Some(Box::new(MissingCHeader { header: m.get(1).unwrap().as_str().to_string() })))),
+        regex_line_matcher!(r"[^:]+\.[ch]:\d+:\d+: fatal error: (.+?): No such file or directory", |m| Ok(Some(Box::new(MissingCHeader { header: m.get(1).unwrap().as_str().to_string() })))),
         regex_line_matcher!("^.*␛\x1b\\[31mERROR:␛\x1b\\[39m Error: Cannot find module '(.*)'", node_module_missing),
     regex_line_matcher!("^\x1b\\[2mError: Cannot find module '(.*)'", node_module_missing),
     regex_line_matcher!("^\x1b\\[1m\x1b\\[31m\\[!\\] \x1b\\[1mError: Cannot find module '(.*)'", node_module_missing),
@@ -6069,6 +6069,34 @@ error: invalid command 'test'
             1,
             Some(MissingCHeader {
                 header: "DBlurEffectWidget".to_owned(),
+            }),
+        );
+        // Compiler output quoted on one line, e.g. a Python bytes repr of make's output.
+        assert_match(
+            vec![
+                r#"b"make: Entering directory '/build/foo'\n./src/a.c:33:10: fatal error: glib.h: No such file or directory\n   33 | #include <glib.h>\n      |          ^~~~~~~~\ncompilation terminated.\n./src/b.c:12:10: fatal error: gio/gio.h: No such file or directory\n   12 | #include <gio/gio.h>\n""#,
+            ],
+            1,
+            Some(MissingCHeader {
+                header: "glib.h".to_owned(),
+            }),
+        );
+        assert_match(
+            vec![
+                r#"src/a.c:1:10: fatal error: foo.h: No such file or directory\n compilation terminated.\nsrc/b.c:2:10: fatal error: bar.h: No such file or directory"#,
+            ],
+            1,
+            Some(MissingCHeader {
+                header: "foo.h".to_owned(),
+            }),
+        );
+        assert_match(
+            vec![
+                r#"src/a.c:1:10: fatal error: icon.xpm: No such file or directory\n compilation terminated.\nsrc/b.c:2:10: fatal error: logo.xpm: No such file or directory"#,
+            ],
+            1,
+            Some(MissingBuildFile {
+                filename: "icon.xpm".to_owned(),
             }),
         );
     }
