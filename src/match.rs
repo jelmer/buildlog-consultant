@@ -218,6 +218,28 @@ impl Matcher for RegexLineMatcher {
     }
 }
 
+/// Tries each matcher in turn against a single line.
+///
+/// Returns the outcome of the first matcher whose regex matches `line`.
+///
+/// Differs from `MatcherGroup::extract_from_lines` in that it returns just the
+/// problem and lets the caller build the `Failure`. Call sites can then
+/// attach a shared origin (e.g. a plain `"direct regex"`) that matches the
+/// origin used by hand-written rules interleaved with the matcher array,
+/// instead of the regex-specific `"direct regex (<pattern>)"` that
+/// `RegexLineMatcher::origin` would produce.
+pub(crate) fn first_match(
+    matchers: &[Box<RegexLineMatcher>],
+    line: &str,
+) -> Result<Option<Option<Box<dyn Problem>>>, Error> {
+    for matcher in matchers {
+        if let Some(problem) = matcher.extract_from_line(line)? {
+            return Ok(Some(problem));
+        }
+    }
+    Ok(None)
+}
+
 /// Macro for creating regex-based line matchers.
 ///
 /// This macro simplifies the creation of `RegexLineMatcher` instances by automatically
