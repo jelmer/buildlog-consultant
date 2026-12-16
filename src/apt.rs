@@ -218,8 +218,8 @@ pub fn find_apt_get_update_failure(
 ) -> SectionFailure<'static> {
     let focus_section = "update chroot";
     let failure = sbuildlog
-        .get_section_lines(Some(focus_section))
-        .and_then(|lines| find_apt_get_failure(&lines));
+        .get_section(Some(focus_section))
+        .and_then(|section| section.with_text_lines(find_apt_get_failure));
     SectionFailure {
         section: Some(focus_section),
         failure,
@@ -230,24 +230,26 @@ pub fn find_apt_get_update_failure(
 pub(crate) fn find_apt_get_update_fetch_warning(
     sbuildlog: &crate::sbuild::SbuildLog,
 ) -> Option<Failure> {
-    let lines = sbuildlog.get_section_lines(Some("update chroot"))?;
-    for (lineno, line) in lines.enumerate_forward(None) {
-        if let Some((_, url, msg)) = lazy_regex::regex_captures!(
-            "^W: Failed to fetch ([^ ]+)  (.*)",
-            line.trim_end_matches('\n')
-        ) {
-            return Some(Failure::at_line(
-                &lines,
-                lineno,
-                "direct regex",
-                Some(Box::new(AptFetchFailure {
-                    url: Some(url.to_string()),
-                    error: msg.to_string(),
-                })),
-            ));
+    let section = sbuildlog.get_section(Some("update chroot"))?;
+    section.with_text_lines(|lines| {
+        for (lineno, line) in lines.enumerate_forward(None) {
+            if let Some((_, url, msg)) = lazy_regex::regex_captures!(
+                "^W: Failed to fetch ([^ ]+)  (.*)",
+                line.trim_end_matches('\n')
+            ) {
+                return Some(Failure::at_line(
+                    lines,
+                    lineno,
+                    "direct regex",
+                    Some(Box::new(AptFetchFailure {
+                        url: Some(url.to_string()),
+                        error: msg.to_string(),
+                    })),
+                ));
+            }
         }
-    }
-    None
+        None
+    })
 }
 
 /// Finds and parses CUDF output in a log.
@@ -713,7 +715,7 @@ mod tests {
             title: Some("cleanup".to_string()),
             offsets: (1, 1),
             lines: vec![
-                "E: Failed to fetch http://example.com/InRelease  Connection failed".to_string(),
+                "E: Failed to fetch http://example.com/InRelease  Connection failed".into(),
             ],
         }]);
 
