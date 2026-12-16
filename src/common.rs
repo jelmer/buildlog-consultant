@@ -66,6 +66,18 @@ fn file_not_found(c: &Captures) -> Result<Option<Box<dyn Problem>>, Error> {
     Ok(None)
 }
 
+/// automake names a required file relative to the top source directory,
+/// with a leading "./" for files at the top.
+fn automake_required_file_not_found(c: &Captures) -> Result<Option<Box<dyn Problem>>, Error> {
+    let path = c.get(1).unwrap().as_str();
+    if path.starts_with('/') {
+        return file_not_found(c);
+    }
+    Ok(Some(Box::new(MissingBuildFile {
+        filename: path.strip_prefix("./").unwrap_or(path).to_string(),
+    })))
+}
+
 fn file_not_found_maybe_executable(p: &str) -> Result<Option<Box<dyn Problem>>, Error> {
     if p.starts_with('/') && !p.starts_with("/<<PKGBUILDDIR>>") {
         return Ok(Some(Box::new(MissingFile {
@@ -1852,10 +1864,10 @@ lazy_static::lazy_static! {
     // Seen in mayavi2
     regex_line_matcher!(r"\w+Numpy is required to build.*", |_| Ok(Some(Box::new(MissingPythonModule::simple("numpy".to_string()))))),
     // autoconf
-    regex_line_matcher!(r"configure.ac:[0-9]+: error: required file \'(.*)\' not found", file_not_found),
+    regex_line_matcher!(r"configure.ac:[0-9]+: error: required file \'(.*)\' not found", automake_required_file_not_found),
     regex_line_matcher!(r"/usr/bin/m4:(.*):([0-9]+): cannot open `(.*)\': No such file or directory", |m| Ok(Some(Box::new(MissingFile{path: std::path::PathBuf::from(m.get(3).unwrap().as_str().to_string())})))),
     // automake
-    regex_line_matcher!(r"Makefile.am: error: required file \'(.*)\' not found", file_not_found),
+    regex_line_matcher!(r"Makefile.am: error: required file \'(.*)\' not found", automake_required_file_not_found),
     // sphinx
     regex_line_matcher!(r"config directory doesn\'t contain a conf.py file \((.*)\)", |_| Ok(None)),
     // vcversioner
@@ -4535,6 +4547,20 @@ mod tests {
             Some(MissingAutomakeInput {
                 path: "gtk-doc.make".to_owned(),
             }),
+        );
+    }
+
+    #[test]
+    fn test_automake_required_file() {
+        assert_match(
+            vec!["configure.ac:111: error: required file 'libcerror/Makefile.in' not found"],
+            1,
+            Some(MissingBuildFile::new("libcerror/Makefile.in".to_owned())),
+        );
+        assert_match(
+            vec!["Makefile.am: error: required file './NEWS' not found"],
+            1,
+            Some(MissingBuildFile::new("NEWS".to_owned())),
         );
     }
 
