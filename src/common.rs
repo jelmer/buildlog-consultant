@@ -1917,6 +1917,14 @@ lazy_static::lazy_static! {
     regex_line_matcher!(r"E: session: (.*): Chroot not found", |m| Ok(Some(Box::new(ChrootNotFound::new(m.get(1).unwrap().as_str().to_string()))))),
     Box::new(HaskellMissingDependencyMatcher),
     Box::new(SetupPyCommandMissingMatcher),
+    // setuptools 72 removed setuptools.command.test; a setup.py whose own test
+    // command subclasses it stops with this RuntimeError instead of "invalid command 'test'".
+    regex_line_matcher!(
+        r"RuntimeError: Support for the test command was removed in Setuptools [0-9]+",
+        |_| Ok(Some(Box::new(MissingSetupPyCommand {
+            command: "test".to_owned(),
+        })))
+    ),
     Box::new(CMakeErrorMatcher),
     regex_line_matcher!
     (
@@ -6017,6 +6025,17 @@ error: invalid command 'test'
 """#.split_inclusive('\n').collect::<Vec<&str>>(),
             12,
             Some(MissingSetupPyCommand { command: "test".to_owned() }),
+        );
+    }
+
+    #[test]
+    fn test_setup_py_command_removed_in_setuptools_72() {
+        assert_match(
+            vec!["RuntimeError: Support for the test command was removed in Setuptools 72"],
+            1,
+            Some(MissingSetupPyCommand {
+                command: "test".to_owned(),
+            }),
         );
     }
 
