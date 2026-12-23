@@ -565,6 +565,9 @@ lazy_static::lazy_static! {
             Ok(Some(Box::new(MissingPythonDistribution::from_requirement_str(req, None)?)))
         }),
         regex_line_matcher!(
+            r"^The virtual environment was not created successfully because ensurepip is not$",
+            |_| Ok(Some(Box::new(MissingPythonModule { module: "ensurepip".to_string(), python_version: Some(3), minimum_version: None })))),
+        regex_line_matcher!(
             r"^We need the Python library (.*) to be installed. Try runnning: python -m ensurepip$",
             |c| Ok(Some(Box::new(MissingPythonDistribution { distribution: c.get(1).unwrap().as_str().to_string(), python_version: None, minimum_version: None })))),
         regex_line_matcher!(
@@ -4782,6 +4785,26 @@ mod tests {
             ],
             1,
             Some(DhUntilUnsupported)
+        );
+    }
+
+    #[test]
+    fn test_missing_ensurepip() {
+        assert_match(
+            vec![
+                "* Creating isolated environment: venv+pip...",
+                "The virtual environment was not created successfully because ensurepip is not",
+                "available.  On Debian/Ubuntu systems, you need to install the python3-venv",
+                "package using the following command.",
+                "",
+                "    apt install python3.14-venv",
+            ],
+            2,
+            Some(MissingPythonModule {
+                module: "ensurepip".to_owned(),
+                python_version: Some(3),
+                minimum_version: None,
+            }),
         );
     }
 
