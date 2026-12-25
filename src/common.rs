@@ -1025,7 +1025,7 @@ lazy_static::lazy_static! {
         |m| Ok(Some(Box::new(MissingVagueDependency::simple(m.get(1).unwrap().as_str()))))),
 
     regex_line_matcher!(
-        r"\s*You must have (.*) installed to compile .*\.",
+        r"\s*You must have ([^/]+)(?:/.*)? installed to compile .*\.",
         |m| Ok(Some(Box::new(MissingVagueDependency::simple(m.get(1).unwrap().as_str()))))),
 
     regex_line_matcher!(
@@ -4146,6 +4146,11 @@ mod tests {
             vec!["You need gperf"],
             1,
             Some(MissingVagueDependency::simple("gperf")),
+        );
+        assert_match(
+            vec!["You must have svn/subversion installed to compile autogen.sh."],
+            1,
+            Some(MissingVagueDependency::simple("svn")),
         );
         assert_match(
             vec![
