@@ -2960,6 +2960,10 @@ lazy_static::lazy_static! {
             r"\*\*\* (.*) is required to build (.*)\n",
             |m| Ok(Some(Box::new(MissingVagueDependency::simple(m.get(1).unwrap().as_str()))))
         ),
+        regex_para_matcher!(
+            r"The following required packages were not found:\n\n - (.*)\n",
+            pkg_config_missing
+        ),
         regex_para_matcher!(r"\[([^ ]+)\] not found", |m| Ok(Some(Box::new(MissingVagueDependency::simple(m.get(1).unwrap().as_str()))))),
         regex_para_matcher!(r"([^ ]+) not found", |m| Ok(Some(Box::new(MissingVagueDependency::simple(m.get(1).unwrap().as_str()))))),
         regex_para_matcher!(r"error: could not find git .*", |_m| Ok(Some(Box::new(MissingCommand { command: "git".to_string() })))),
@@ -6609,6 +6613,32 @@ CMake Error at CMakeLists.txt:43 (include):
 """#.split_inclusive('\n').collect::<Vec<&str>>(),
             8,
             Some(CMakeFilesMissing{filenames:vec!["KDEGitCommitHooks.cmake".to_string()], version :None}),
+        );
+    }
+
+    #[test]
+    fn test_cmake_required_pkg_config_modules() {
+        assert_match(
+            r#"--   Package 'mxml' not found
+CMake Error at rtosc/cmake/ColorMessage.cmake:53 (_message):
+  The following required packages were not found:
+
+   - mxml
+
+Call Stack (most recent call first):
+  /usr/share/cmake-4.5/Modules/FindPkgConfig.cmake:1283 (message)
+  src/CMakeLists.txt:31 (pkg_check_modules)
+
+
+-- Configuring incomplete, errors occurred!
+"#
+            .split_inclusive('\n')
+            .collect::<Vec<&str>>(),
+            5,
+            Some(MissingPkgConfig {
+                module: "mxml".to_string(),
+                minimum_version: None,
+            }),
         );
     }
 
