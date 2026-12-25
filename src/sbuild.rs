@@ -549,7 +549,7 @@ impl std::fmt::Display for SbuildFailure {
 lazy_static::lazy_static! {
     // The preamble rules are split around the hand-written checks in
     // find_preamble_failure_description, to keep the order they are tried in.
-    static ref PREAMBLE_MATCHERS_A: [Box<RegexLineMatcher>; 7] = [
+    static ref PREAMBLE_MATCHERS_A: [Box<RegexLineMatcher>; 6] = [
         regex_line_matcher!(
             r"dpkg-source: error: detected ([0-9]+) unwanted binary file.*",
             |_| Ok(Some(Box::new(DpkgUnwantedBinaryFiles)))
@@ -578,12 +578,6 @@ lazy_static::lazy_static! {
                 source_format: c[1].to_string(),
             })))
         ),
-        regex_line_matcher!(
-            "E: Failed to package source directory (.*)",
-            |c| Ok(Some(Box::new(DpkgSourcePackFailed {
-                reason: c[1].to_string(),
-            })))
-        ),
     ];
     static ref PREAMBLE_MATCHERS_B: [Box<RegexLineMatcher>; 4] = [
         regex_line_matcher!(
@@ -597,7 +591,7 @@ lazy_static::lazy_static! {
             }
         ),
         regex_line_matcher!(
-            r"dpkg-source: error: LC_ALL=C patch .* --reject-file=- < .*\/debian\/patches\/([^ ]+) subprocess returned exit status 1",
+            r"dpkg-source: error: LC_ALL=C patch .* --reject-file=- < .*\/debian\/patches\/([^ ]+) subprocess (?:returned|failed with) exit status 1",
             |c| Ok(Some(Box::new(PatchApplicationFailed {
                 patchname: c[1].to_string(),
             })))
@@ -679,6 +673,22 @@ pub fn find_preamble_failure_description(lines: &[&str]) -> Result<Option<Failur
                 problem,
             )));
         }
+        if let Some((_, reason)) =
+            lazy_regex::regex_captures!("E: Failed to package source directory (.*)", line)
+        {
+            // sbuild's summary: only used when no line above it says what went wrong
+            if ret.is_none() {
+                ret = Some(Failure::at_line(
+                    lines,
+                    lineno,
+                    "direct regex",
+                    Some(Box::new(DpkgSourcePackFailed {
+                        reason: reason.to_string(),
+                    })),
+                ));
+            }
+            continue;
+        }
 
         if let Some((_, _path)) =
             lazy_regex::regex_captures!("E: Bad version unknown in (.*)", line)
@@ -708,6 +718,26 @@ pub fn find_preamble_failure_description(lines: &[&str]) -> Result<Option<Failur
                 "direct regex",
                 problem,
             )));
+        }
+        if let Some((_, patchname)) = lazy_regex::regex_captures!(
+            r"dpkg-source: info: if patch '([^']+)' is correctly applied by quilt, use 'quilt refresh' to update it",
+            line
+        ) {
+            // Printed for any failure applying a patch: only used if no error line follows
+            if !lines[lineno + 1..]
+                .iter()
+                .any(|l| l.starts_with("dpkg-source: error: "))
+            {
+                ret = Some(Failure::at_line(
+                    lines,
+                    lineno,
+                    "direct regex",
+                    Some(Box::new(PatchApplicationFailed {
+                        patchname: patchname.to_string(),
+                    })),
+                ));
+            }
+            continue;
         }
         if let Some((_, format, msg)) = lazy_regex::regex_captures!(
             "dpkg-source: error: source package format '(.*)' is not supported: (.*)",
@@ -2448,6 +2478,29 @@ Line4
         assert_eq!(m.lineno(), 5);
         let error = error.expect("problem");
         assert_eq!(error.kind(), "patch-application-failed");
+        assert_eq!(error.json(), serde_json::json!({"patchname": "foo.patch"}));
+    }
+
+    #[test]
+    fn test_find_preamble_failure_dpkg_source_patch() {
+        let lines = vec![
+            "dpkg-source: error: LC_ALL=C patch -t -F 0 -N -p1 -u -V never -E -b -B .pc/foo.patch/ --reject-file=- < /build/foo-1.0/debian/patches/foo.patch subprocess failed with exit status 1\n",
+            "E: Failed to package source directory /build/foo-1.0\n",
+        ];
+        let (m, error) = Failure::split(find_preamble_failure_description(&lines).unwrap());
+        assert_eq!(m.expect("match").lineno(), 1);
+        let error = error.expect("problem");
+        assert_eq!(error.kind(), "patch-application-failed");
+        assert_eq!(error.json(), serde_json::json!({"patchname": "foo.patch"}));
+
+        let lines = vec![
+            "dpkg-source: info: if patch 'foo.patch' is correctly applied by quilt, use 'quilt refresh' to update it\n",
+            "Died at /usr/share/perl5/Dpkg/Source/Quilt.pm line 214.\n",
+            "E: Failed to package source directory /build/foo-1.0\n",
+        ];
+        let (m, error) = Failure::split(find_preamble_failure_description(&lines).unwrap());
+        assert_eq!(m.expect("match").lineno(), 1);
+        let error = error.expect("problem");
         assert_eq!(error.json(), serde_json::json!({"patchname": "foo.patch"}));
     }
 
