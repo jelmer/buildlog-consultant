@@ -630,7 +630,7 @@ lazy_static::lazy_static! {
             })))
         }),
         regex_line_matcher!("^E       fixture '(.*)' not found$", |m| Ok(Some(Box::new(MissingPytestFixture { fixture: m.get(1).unwrap().as_str().to_string() })))),
-        regex_line_matcher!("^pytest: error: unrecognized arguments: (.*)$", |m| {
+        regex_line_matcher!("^(?:python[0-9.]* -m )?pytest: error: unrecognized arguments: (.*)$", |m| {
             let args = m.get(1).unwrap().as_str();
             let args = shlex::split(args)
                 .ok_or_else(|| Error::new(format!("invalid shell quoting: {}", args)))?;
@@ -6382,6 +6382,21 @@ error: invalid command 'test'
                     "--cov-report=term-missing:skip-covered".to_owned(),
                 ] }),
         );
+    }
+
+    #[test]
+    fn test_pytest_args_run_as_module() {
+        for python in ["python", "python3", "python3.14"] {
+            assert_match(
+                vec![&format!(
+                    "{python} -m pytest: error: unrecognized arguments: --cov --no-cov-on-fail"
+                )],
+                1,
+                Some(UnsupportedPytestArguments {
+                    args: vec!["--cov".to_owned(), "--no-cov-on-fail".to_owned()],
+                }),
+            );
+        }
     }
 
     #[test]
