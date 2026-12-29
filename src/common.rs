@@ -3331,11 +3331,11 @@ lazy_static::lazy_static! {
     secondary_matcher!(
     r".*[.]+FAILED .*"),
     secondary_matcher!(
-    r"FAIL: (.*)"),
+    r"(?<!X)FAIL: (.*)"),
     secondary_matcher!(
     r"FAIL\!  : (.*)"),
     secondary_matcher!(
-    r"\s*FAIL (.*) \(.*\)"),
+    r"\s*(?<!X)FAIL (.*) \(.*\)"),
     secondary_matcher!(
     r"FAIL\s+(.*) \[.*\] ?"),
     secondary_matcher!(
@@ -6900,6 +6900,19 @@ Call Stack (most recent call first):
             ]
         );
         assert_eq!(cfm.version.as_deref(), Some("6.2.0"));
+    }
+
+    #[test]
+    fn test_expected_failure_is_not_reported() {
+        assert_just_match(
+            vec![
+                "XFAIL: udf_test",
+                "XFAIL luks1_test (exit status: 99)",
+                "FAIL: grub_cmd_sleep",
+                "make[3]: *** [Makefile:14167: check] Error 2",
+            ],
+            3,
+        );
     }
 
     #[test]
