@@ -8,7 +8,7 @@
 
 use crate::lines::Lines;
 use crate::problems::common::*;
-use crate::problems::debian::AptMissingReleaseFile;
+use crate::problems::debian::{AptMissingReleaseFile, ChangelogParseError};
 use crate::r#match::{Error, MatchResult, Matcher, MatcherGroup, RegexLineMatcher};
 use crate::regex_line_matcher;
 use crate::regex_para_matcher;
@@ -1766,6 +1766,12 @@ lazy_static::lazy_static! {
     regex_line_matcher!(
         r"dh_installchangelogs: copy\((.*), (.*)\): No such file or directory",
         file_not_found
+    ),
+    regex_line_matcher!(
+        r"^dh_installchangelogs: (?:error: )?(Could not parse timestamp '[^']*' on line [0-9]+ of debian/changelog)(?:\.(?:\s.*)?)?$",
+        |m| Ok(Some(Box::new(ChangelogParseError {
+            reason: m.get(1).unwrap().as_str().to_string(),
+        })))
     ),
     regex_line_matcher!(r"dh_installman: mv (.*) (.*): No such file or directory", file_not_found),
     regex_line_matcher!(r"dh_installman: Could not determine section for (.*)", |_| Ok(None)),
@@ -4778,6 +4784,67 @@ mod tests {
         assert_just_match(
             vec!["dh_installdocs: --link-doc not allowed between sympow and sympow-data (one is arch:all and the other not)"],
             1,
+        );
+    }
+
+    #[test]
+    fn test_dh_installchangelogs_timestamp_parse_error() {
+        assert_match(
+            vec![
+                "dh_installchangelogs: error: Could not parse timestamp 'Tue, 10 Mar 2026 14:00:00 CET' on line 11 of debian/changelog. Please ensure it follows the policy requirements for a signoff date",
+                "dh_installchangelogs: error: Aborting due to earlier error",
+            ],
+            1,
+            Some(ChangelogParseError {
+                reason: "Could not parse timestamp 'Tue, 10 Mar 2026 14:00:00 CET' on line 11 of debian/changelog"
+                    .to_owned(),
+            }),
+        );
+        // Without the trailing policy sentence (with or without a full stop).
+        assert_match(
+            vec![
+                "dh_installchangelogs: error: Could not parse timestamp 'Tue, 10 Mar 2026 14:00:00 CET' on line 11 of debian/changelog",
+            ],
+            1,
+            Some(ChangelogParseError {
+                reason: "Could not parse timestamp 'Tue, 10 Mar 2026 14:00:00 CET' on line 11 of debian/changelog"
+                    .to_owned(),
+            }),
+        );
+        assert_match(
+            vec![
+                "dh_installchangelogs: Could not parse timestamp 'Tue, 10 Mar 2026 14:00:00 CET' on line 11 of debian/changelog.",
+            ],
+            1,
+            Some(ChangelogParseError {
+                reason: "Could not parse timestamp 'Tue, 10 Mar 2026 14:00:00 CET' on line 11 of debian/changelog"
+                    .to_owned(),
+            }),
+        );
+    }
+
+    #[test]
+    fn test_dh_installchangelogs_non_timestamp_lines() {
+        // The follow-up "Aborting due to earlier error" line alone should not
+        // produce a ChangelogParseError (it only matches the secondary rule).
+        assert_just_match(
+            vec!["dh_installchangelogs: error: Aborting due to earlier error"],
+            1,
+        );
+        // A different file path must not match the debian/changelog rule.
+        assert_just_match(
+            vec![
+                "dh_installchangelogs: error: Could not parse timestamp 'Tue, 10 Mar 2026 14:00:00 CET' on line 11 of debian/changelog.bak",
+            ],
+            1,
+        );
+        // Leading text before the tool name must not match.
+        assert_failure(
+            vec![
+                "echo dh_installchangelogs: Could not parse timestamp 'Tue, 10 Mar 2026 14:00:00 CET' on line 11 of debian/changelog",
+            ],
+            None,
+            None,
         );
     }
 
