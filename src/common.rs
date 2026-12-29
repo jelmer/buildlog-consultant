@@ -931,6 +931,7 @@ lazy_static::lazy_static! {
     regex_line_matcher!(".*meson.build:([0-9]+):([0-9]+): ERROR: Program \'(.*)\' not found", |m| Ok(Some(Box::new(MissingCommand { command: m.get(3).unwrap().as_str().to_string() })))),
     regex_line_matcher!(".*meson.build:([0-9]+):([0-9]+): ERROR: Git program not found, .*", |_| Ok(Some(Box::new(MissingCommand { command: "git".to_string() })))),
     regex_line_matcher!(".*meson.build:([0-9]+):([0-9]+): ERROR: C header \'(.*)\' not found", |m| Ok(Some(Box::new(MissingCHeader::new(m.get(3).unwrap().as_str().to_string()))))),
+    regex_line_matcher!(r"^FATAL: Lacking .* development header file <(.+)>$", |m| Ok(Some(Box::new(MissingCHeader::new(m.get(1).unwrap().as_str().to_string()))))),
     regex_line_matcher!(r"^configure: error: (.+\.h) could not be found\. Please set CPPFLAGS\.", |m| Ok(Some(Box::new(MissingCHeader::new(m.get(1).unwrap().as_str().to_string()))))),
     regex_line_matcher!(r".*meson.build:([0-9]+):([0-9]+): ERROR: Unknown compiler\(s\): \['(.*)'\]", |m| Ok(Some(Box::new(MissingCommand { command: m.get(3).unwrap().as_str().to_string() })))),
     regex_line_matcher!(".*meson.build:([0-9]+):([0-9]+): ERROR: Dependency \"(.*)\" not found, tried pkgconfig", |m| Ok(Some(Box::new(MissingPkgConfig::simple(m.get(3).unwrap().as_str().to_string()))))),
@@ -6076,6 +6077,21 @@ error: invalid command 'test'
             Some(&MissingSetupPyCommand {
                 command: "foo".to_owned()
             } as &dyn Problem)
+        );
+    }
+
+    #[test]
+    fn test_lacking_development_header_file() {
+        assert_match(
+            vec![
+                "FATAL: Lacking libburn development header file <libburn/libburn.h>",
+                "HINT: You first have to install libburn before you can build libisoburn",
+                "ABORT: Lacking mandatory prerequisites",
+            ],
+            1,
+            Some(MissingCHeader {
+                header: "libburn/libburn.h".to_owned(),
+            }),
         );
     }
 
