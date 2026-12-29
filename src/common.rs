@@ -1918,6 +1918,11 @@ lazy_static::lazy_static! {
     ),
     regex_line_matcher!(r"E: session: (.*): Chroot not found", |m| Ok(Some(Box::new(ChrootNotFound::new(m.get(1).unwrap().as_str().to_string()))))),
     Box::new(HaskellMissingDependencyMatcher),
+    // Plugins that aren't part of hatchling itself, by the names that they register.
+    regex_line_matcher!(
+        r"^hatchling\.plugin\.exceptions\.UnknownPluginError: Unknown (?:version source|metadata hook|build hook): (vcs|fancy-pypi-readme|requirements_txt|jupyter-builder|docstring-description)$",
+        |m| Ok(Some(Box::new(MissingPythonDistribution::simple(&format!("hatch-{}", m.get(1).unwrap().as_str().replace('_', "-"))))))
+    ),
     Box::new(SetupPyCommandMissingMatcher),
     Box::new(CMakeErrorMatcher),
     regex_line_matcher!
@@ -7002,6 +7007,20 @@ Call Stack (most recent call first):
                     "time-hourglass".to_string(),
                 ],
             }),
+        );
+    }
+
+    #[test]
+    fn test_hatchling_unknown_plugin() {
+        assert_match(
+            vec!["hatchling.plugin.exceptions.UnknownPluginError: Unknown version source: vcs"],
+            1,
+            Some(MissingPythonDistribution::simple("hatch-vcs")),
+        );
+        assert_match(
+            vec!["hatchling.plugin.exceptions.UnknownPluginError: Unknown metadata hook: fancy-pypi-readme"],
+            1,
+            Some(MissingPythonDistribution::simple("hatch-fancy-pypi-readme")),
         );
     }
 
