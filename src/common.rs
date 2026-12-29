@@ -2375,6 +2375,10 @@ lazy_static::lazy_static! {
         |_m| Ok(Some(Box::new(VcsControlDirectoryNeeded::new(vec!["git", "hg", "bzr", "svn"]))))
     ),
     regex_line_matcher!(
+        r"RuntimeError: Support for the (.*) command was removed in Setuptools [0-9]+",
+        |m| Ok(Some(Box::new(MissingSetupPyCommand { command: m.get(1).unwrap().as_str().to_string() })))
+    ),
+    regex_line_matcher!(
         r"RuntimeError: Unable to determine package version. No local Git clone detected, and no version file found at .*",
         |_m| Ok(Some(Box::new(VcsControlDirectoryNeeded::new(vec!["git"]))))
     ),
@@ -6048,6 +6052,17 @@ error: invalid command 'test'
 """#.split_inclusive('\n').collect::<Vec<&str>>(),
             12,
             Some(MissingSetupPyCommand { command: "test".to_owned() }),
+        );
+    }
+
+    #[test]
+    fn test_setup_py_test_command_removed() {
+        assert_match(
+            vec!["RuntimeError: Support for the test command was removed in Setuptools 72"],
+            1,
+            Some(MissingSetupPyCommand {
+                command: "test".to_owned(),
+            }),
         );
     }
 
