@@ -56,6 +56,9 @@ pub(crate) struct Cudf {
 /// This enum represents the possible status values for packages in a CUDF report.
 #[derive(Deserialize, Clone, Debug, Eq, PartialEq)]
 pub enum Status {
+    /// Indicates that all dependencies of a package can be satisfied.
+    #[serde(rename = "ok")]
+    Ok,
     /// Indicates that a package is broken due to dependency or conflict issues.
     #[serde(rename = "broken")]
     Broken,
@@ -80,6 +83,7 @@ pub(crate) struct Report {
     pub status: Status,
 
     /// The reasons why the package has the given status.
+    #[serde(default)]
     pub reasons: Vec<Reason>,
 }
 

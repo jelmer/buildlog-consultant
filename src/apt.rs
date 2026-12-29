@@ -46,6 +46,33 @@ lazy_static::lazy_static! {
 /// when searching backward for an error marker.
 const BACKWARD_LOOK_BACK: usize = 50;
 
+/// Find the dependencies that no package can satisfy in the last list of unmet
+/// dependencies.
+fn find_not_installable(lines: &[&str]) -> Option<Failure> {
+    let start = lines
+        .iter()
+        .rposition(|line| line.trim_end() == "The following packages have unmet dependencies:")?;
+    let (offsets, relations): (Vec<_>, Vec<_>) = lines
+        .iter()
+        .enumerate()
+        .skip(start)
+        .filter_map(|(i, line)| {
+            let (_, relation) =
+                lazy_regex::regex_captures!(r"Depends: (.*) but it is not installable", line)?;
+            Some((i, relation))
+        })
+        .unzip();
+    if relations.is_empty() {
+        return None;
+    }
+    Some(Failure::new(
+        MultiLineMatch::from_lines(lines, offsets, Some("direct match")),
+        Some(Box::new(UnsatisfiedAptDependencies {
+            relations: relations.join(", "),
+        }) as Box<dyn Problem>),
+    ))
+}
+
 /// Analyzes APT output to identify failures and their causes.
 ///
 /// This function scans APT output for common error patterns and returns the matching line(s)
@@ -84,6 +111,9 @@ pub fn find_apt_get_failure(lines: &[&str]) -> Option<Failure> {
             return Some(Failure::at_line(lines, lineno, "direct regex", None));
         }
         if line == "E: Broken packages" {
+            if let Some(failure) = find_not_installable(&lines[..lineno]) {
+                return Some(failure);
+            }
             // The preceding line describes the problem; fall back to this one
             // if there is none.
             let offset = lineno.saturating_sub(1);
@@ -907,13 +937,12 @@ mod tests {
         let problem = problem.unwrap();
         assert!(problem.as_any().is::<UnsatisfiedAptConflicts>());
 
-        // Test non-broken status - for this test we set empty reasons to simulate non-broken
         let ok_reports = vec![Report {
             package: "sbuild-build-depends-main-dummy".to_string(),
             version: "0.invalid.0".parse().unwrap(),
             architecture: "amd64".to_string(),
-            status: Status::Broken, // The cudf.rs only has Broken enum variant
-            reasons: vec![],        // Empty reasons meaning it's actually "ok" for our test
+            status: Status::Ok,
+            reasons: vec![],
         }];
 
         let problem = error_from_dose3_reports(&ok_reports).unwrap();

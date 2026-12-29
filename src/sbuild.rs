@@ -1231,15 +1231,25 @@ pub fn find_install_deps_failure_description(
     let dose3_section = [DOSE3_SECTION, APTITUDE_DOSE3_SECTION]
         .into_iter()
         .find_map(|title| Some((title, sbuildlog.get_section_lines(Some(title))?)));
+    // Where to point if there is no problem anywhere.
+    let mut fallback = SectionFailure {
+        section: None,
+        failure: None,
+    };
     if let Some((dose3_section, dose3_lines)) = dose3_section {
         let dose3 = crate::apt::find_cudf_output(&dose3_lines)?;
         if let Some((dose3_offsets, dose3_output)) = dose3 {
             let error = crate::apt::error_from_dose3_reports(dose3_output.report.as_slice())?;
+            // dose3 can find nothing wrong with dependencies that apt can't satisfy.
+            let broken = error.is_some();
             let r#match = crate::MultiLineMatch::from_lines(&dose3_lines, dose3_offsets, None);
-            return Ok(SectionFailure {
+            fallback = SectionFailure {
                 section: Some(dose3_section),
                 failure: Some(Failure::new(r#match, error)),
-            });
+            };
+            if broken {
+                return Ok(fallback);
+            }
         }
     }
 
@@ -1256,10 +1266,13 @@ pub fn find_install_deps_failure_description(
                 failure: Some(Failure::new(r#match, error)),
             });
         }
-        return Ok(SectionFailure {
-            section: Some(SECTION),
-            failure: crate::apt::find_apt_get_failure(&build_dependencies_lines),
-        });
+        let failure = crate::apt::find_apt_get_failure(&build_dependencies_lines);
+        if failure.is_some() || fallback.section.is_none() {
+            return Ok(SectionFailure {
+                section: Some(SECTION),
+                failure,
+            });
+        }
     }
 
     for section in sbuildlog.sections() {
@@ -1279,10 +1292,7 @@ pub fn find_install_deps_failure_description(
         }
     }
 
-    Ok(SectionFailure {
-        section: None,
-        failure: None,
-    })
+    Ok(fallback)
 }
 
 /// Analyzes log sections to find failures in the dependency installation stage.
@@ -1779,6 +1789,62 @@ Fail-Stage: install-deps
             failure.section.unwrap().title.as_deref(),
             Some("Install dose3 build dependencies (aptitude-based resolver)")
         );
+    }
+
+    #[test]
+    fn test_find_failure_install_deps_dose3_nothing_broken() {
+        let sep = format!("+{}+", "-".repeat(78));
+        let log: SbuildLog = format!(
+            "{sep}
+| Install package build dependencies |
+{sep}
+
+Setup apt archive
+{sep}
+| Install main build dependencies (aspcud-based resolver) |
+{sep}
+
+The following packages have unmet dependencies:
+ sbuild-build-depends-main-dummy : Depends: debhelper-compat (= 13)
+                                   Depends: cargo but it is not going to be installed
+                                   Depends: libfoo-dev (>= 1.0) but it is not installable
+                                   Depends: libbar-dev but it is not installable
+W: Encountered an unexpected section with 1 fields: Message: (UNSAT) No Solutions
+E: Broken packages
+apt-get failed.
+Package installation failed
+{sep}
+| Install dose3 build dependencies (aspcud-based resolver) |
+{sep}
+
+output-version: 1.2
+native-architecture: amd64
+report:
+ -
+  package: sbuild-build-depends-main-dummy
+  version: 0.invalid.0
+  architecture: amd64
+  status: ok
+background-packages: 78498
+{sep}
+| Summary |
+{sep}
+
+Fail-Stage: install-deps
+"
+        )
+        .parse()
+        .unwrap();
+        let failure = worker_failure_from_sbuild_log(&log).unwrap();
+        assert_eq!(
+            failure.description.as_deref(),
+            Some("unsatisfied apt dependencies: libfoo-dev (>= 1.0), libbar-dev")
+        );
+        assert_eq!(
+            failure.section.unwrap().title.as_deref(),
+            Some("Install main build dependencies (aspcud-based resolver)")
+        );
+        assert_eq!(failure.r#match.unwrap().offsets(), vec![4, 5]);
     }
 
     #[test]
