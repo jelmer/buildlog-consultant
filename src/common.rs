@@ -201,7 +201,7 @@ struct HaskellMissingDependencyMatcher;
 impl Matcher for HaskellMissingDependencyMatcher {
     fn extract_from_lines(&self, lines: &[&str], offset: usize) -> MatchResult {
         if !regex_is_match!(
-            r"(.*): Encountered missing or private dependencies:",
+            r"^(.*: )?Encountered missing or private dependencies:",
             lines[offset].trim_end_matches('\n')
         ) {
             return Ok(None);
@@ -211,12 +211,11 @@ impl Matcher for HaskellMissingDependencyMatcher {
         let mut offsets = vec![offset];
 
         for (offset, line) in lines.enumerate_forward(None).skip(offset + 1) {
-            if line.trim().is_empty() {
+            if line.trim().is_empty() || line.starts_with("CallStack ") {
                 break;
             }
-            if let Some((dep, _)) = line.trim().split_once(',') {
-                deps.push(dep.to_string());
-            }
+            let line_deps = line.split(',').map(str::trim);
+            deps.extend(line_deps.filter(|dep| !dep.is_empty()).map(str::to_string));
             offsets.push(offset);
         }
         let m = MultiLineMatch {
@@ -6967,6 +6966,43 @@ Call Stack (most recent call first):
         assert!(err.is_none(), "no Problem expected for this matcher");
         let m = m.expect("PIC line should be picked over the collect2 fallback");
         assert_eq!(m.line(), lines[0]);
+    }
+
+    #[test]
+    fn test_cabal_missing_dependencies() {
+        assert_match(
+            vec![
+                "Configuring case-insensitive-1.2.2.0...",
+                "Error: [Cabal-8010]",
+                "Encountered missing or private dependencies:",
+                "    tasty >=1.5 && <1.6, tasty-hunit >=0.10 && <0.11",
+                "CallStack (from HasCallStack):",
+                "  dieWithException, called at libraries/Cabal/Cabal/src/Distribution/Simple/Configure.hs:1457:11 in Cabal-3.12.1.0-inplace:Distribution.Simple.Configure",
+                "",
+            ],
+            4,
+            Some(MissingHaskellDependencies {
+                deps: vec![
+                    "tasty >=1.5 && <1.6".to_string(),
+                    "tasty-hunit >=0.10 && <0.11".to_string(),
+                ],
+            }),
+        );
+        assert_match(
+            vec![
+                "hlibrary.setup: Encountered missing or private dependencies:",
+                "ech-config >=0.0.2,",
+                "time-hourglass",
+                "",
+            ],
+            3,
+            Some(MissingHaskellDependencies {
+                deps: vec![
+                    "ech-config >=0.0.2".to_string(),
+                    "time-hourglass".to_string(),
+                ],
+            }),
+        );
     }
 
     #[test]
