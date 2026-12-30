@@ -66,6 +66,12 @@ fn file_not_found(c: &Captures) -> Result<Option<Box<dyn Problem>>, Error> {
     Ok(None)
 }
 
+fn hatch_forced_include_missing(c: &Captures) -> Result<Option<Box<dyn Problem>>, Error> {
+    Ok(Some(Box::new(MissingBuildFile {
+        filename: c.get(1).unwrap().as_str().to_string(),
+    })))
+}
+
 fn file_not_found_maybe_executable(p: &str) -> Result<Option<Box<dyn Problem>>, Error> {
     if p.starts_with('/') && !p.starts_with("/<<PKGBUILDDIR>>") {
         return Ok(Some(Box::new(MissingFile {
@@ -1791,6 +1797,11 @@ lazy_static::lazy_static! {
     regex_line_matcher!(
         r#"E OSError: No command "(.*)" found on host .*"#,
         command_missing
+    ),
+    // hatchling
+    regex_line_matcher!(
+        r"^FileNotFoundError: Forced include not found: (?:/<<PKGBUILDDIR>>/|/build/[^/]+/[^/]+/)?(.*)$",
+        hatch_forced_include_missing
     ),
     // PHPUnit
     regex_line_matcher!(r#"Cannot open file "(.*)"."#, file_not_found),
@@ -4061,6 +4072,25 @@ mod tests {
             1,
             Some(MissingFile::new("/usr/share/aclocal/ltdl.m4".into())),
         );
+    }
+
+    #[test]
+    fn test_hatch_forced_include() {
+        for path in [
+            "/<<PKGBUILDDIR>>/netbox/project-static/docs",
+            "/build/reproducible-path/python-netbox-4.7.8/netbox/project-static/docs",
+            "netbox/project-static/docs",
+        ] {
+            assert_match(
+                vec![&format!(
+                    "FileNotFoundError: Forced include not found: {path}"
+                )],
+                1,
+                Some(MissingBuildFile::new(
+                    "netbox/project-static/docs".to_owned(),
+                )),
+            );
+        }
     }
 
     #[test]
