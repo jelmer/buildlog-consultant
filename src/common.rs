@@ -678,7 +678,7 @@ lazy_static::lazy_static! {
                 minimum_version: None,
             })))
         }),
-        regex_line_matcher!(r"^Could not import extension .* \(exception: No module named (.*)\)", |m| {
+        regex_line_matcher!(r"^(?:\s*sphinx\.errors\.ExtensionError: )?Could not import extension .* \(exception: No module named '?([^')]+)'?\)", |m| {
             Ok(Some(Box::new(MissingPythonModule {
                 module: m.get(1).unwrap().as_str().trim().to_string(),
                 python_version: None,
@@ -6298,6 +6298,17 @@ error: invalid command 'test'
             Some(MissingPythonModule {
                 module: "sphinx".to_owned(),
                 python_version: Some(3),
+                minimum_version: None,
+            }),
+        );
+        assert_match(
+            vec![
+                "    sphinx.errors.ExtensionError: Could not import extension sphinx_copybutton (exception: No module named 'sphinx_copybutton')"
+            ],
+            1,
+            Some(MissingPythonModule {
+                module: "sphinx_copybutton".to_owned(),
+                python_version: None,
                 minimum_version: None,
             }),
         );
