@@ -1676,6 +1676,31 @@ impl Display for DhPythonBuildDirectoryModule {
     }
 }
 
+/// dh_python3 could not merge a directory for one Python version into the shared one.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct DhPythonMergeFailure {
+    /// Directory that was being merged.
+    pub source: String,
+    /// Directory it was being merged into.
+    pub target: String,
+}
+
+crate::problem!(
+    DhPythonMergeFailure,
+    "dh-python-merge-failure",
+    ["source", "target"]
+);
+
+impl Display for DhPythonMergeFailure {
+    fn fmt(&self, f: &mut std::fmt::Formatter) -> std::fmt::Result {
+        write!(
+            f,
+            "dh_python3 could not merge {} into {}",
+            self.source, self.target
+        )
+    }
+}
+
 /// Problem representing a debhelper file pattern that was not found.
 ///
 /// This struct is used when a debhelper tool is looking for files matching

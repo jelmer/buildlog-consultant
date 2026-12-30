@@ -1321,6 +1321,13 @@ lazy_static::lazy_static! {
         })))
     ),
     regex_line_matcher!(
+        r"^E: dh_python3 \S+ Not everything in '([^']+)' was able to be merged into '([^']+)'\.",
+        |m| Ok(Some(Box::new(DhPythonMergeFailure {
+            source: m.get(1).unwrap().as_str().to_string(),
+            target: m.get(2).unwrap().as_str().to_string(),
+        })))
+    ),
+    regex_line_matcher!(
         r"dh: unable to load addon (.*): (.*) did not return a true value at \(eval 11\) line ([0-9]+).",
         |m| Ok(Some(Box::new(DhAddonLoadFailure::new(m.get(1).unwrap().as_str().to_string(), m.get(2).unwrap().as_str().to_string()))))
     ),
@@ -4832,6 +4839,24 @@ mod tests {
             Some(DhPythonBuildDirectoryModule {
                 package: "python3-foo".to_owned(),
                 module: "tests".to_owned(),
+            }),
+        );
+    }
+
+    #[test]
+    fn test_dh_python_merge_failure() {
+        assert_match(
+            vec![
+                "E: dh_python3 fs:184: Not everything in 'debian/python3-foo/usr/lib/python3.14/dist-packages/foo-1.0.dist-info' was able to be merged into 'debian/python3-foo/usr/lib/python3/dist-packages/foo-1.0.dist-info'.",
+                "I: dh_python3 fs:191: Remaining files: debian/python3-foo/usr/lib/python3.14/dist-packages/foo-1.0.dist-info/top_level.txt",
+                "make: *** [debian/rules:10: binary] Error 1",
+            ],
+            1,
+            Some(DhPythonMergeFailure {
+                source: "debian/python3-foo/usr/lib/python3.14/dist-packages/foo-1.0.dist-info"
+                    .to_owned(),
+                target: "debian/python3-foo/usr/lib/python3/dist-packages/foo-1.0.dist-info"
+                    .to_owned(),
             }),
         );
     }
