@@ -1401,10 +1401,8 @@ lazy_static::lazy_static! {
     // A Python error, but not likely to be actionable. The previous line will have the actual line that failed.
     regex_line_matcher!(r"ImportError: cannot import name (.*)", |_| Ok(None)),
     // Rust ?
-    regex_line_matcher!(r"\s*= note: /usr/bin/ld: cannot find -l([^ ]+): .*", |m| Ok(Some(Box::new(MissingLibrary { library: m.get(1).unwrap().as_str().to_string() })))),
-    regex_line_matcher!(r"\s*= note: /usr/bin/ld: cannot find -l([^ ]+)", |m| Ok(Some(Box::new(MissingLibrary { library: m.get(1).unwrap().as_str().to_string() })))),
-    regex_line_matcher!(r"/usr/bin/ld: cannot find -l([^ ]+): .*", |m| Ok(Some(Box::new(MissingLibrary { library: m.get(1).unwrap().as_str().to_string() })))),
-    regex_line_matcher!(r"/usr/bin/ld: cannot find -l([^ ]+)", |m| Ok(Some(Box::new(MissingLibrary { library: m.get(1).unwrap().as_str().to_string() })))),
+    // The linker may have the name of the architecture or the implementation, e.g. x86_64-linux-gnu-ld.bfd
+    regex_line_matcher!(r"/usr/bin/(?:[^ /:]+-)?ld(?:\.[a-z]+)?: cannot find -l([^ ]+?)(?:: .*)?\s*$", |m| Ok(Some(Box::new(MissingLibrary { library: m.get(1).unwrap().as_str().to_string() })))),
     regex_line_matcher!(
         r"Could not find gem \'([^ ]+) \(([^)]+)\)\', which is required by gem.*",
         ruby_missing_gem
@@ -4928,6 +4926,20 @@ mod tests {
 
     #[test]
     fn test_missing_library() {
+        assert_match(
+            vec!["/usr/bin/x86_64-linux-gnu-ld.bfd: cannot find -lcurl: No such file or directory"],
+            1,
+            Some(MissingLibrary {
+                library: "curl".to_owned(),
+            }),
+        );
+        assert_match(
+            vec!["  = note: /usr/bin/x86_64-linux-gnu-ld.bfd: cannot find -lcurl: No such file or directory"],
+            1,
+            Some(MissingLibrary {
+                library: "curl".to_owned(),
+            }),
+        );
         assert_match(
             vec!["/usr/bin/ld: cannot find -lpthreads"],
             1,
