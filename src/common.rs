@@ -8,7 +8,7 @@
 
 use crate::lines::Lines;
 use crate::problems::common::*;
-use crate::problems::debian::AptMissingReleaseFile;
+use crate::problems::debian::{AptMissingReleaseFile, ChangelogParseError};
 use crate::r#match::{Error, MatchResult, Matcher, MatcherGroup, RegexLineMatcher};
 use crate::regex_line_matcher;
 use crate::regex_para_matcher;
@@ -1762,6 +1762,10 @@ lazy_static::lazy_static! {
     regex_line_matcher!(r"rspec .*\.rb:[0-9]+ # (.*)", |_| Ok(None)),
     // help2man
     regex_line_matcher!(r"Addendum (.*) does NOT apply to (.*) \(translation discarded\).", |_| Ok(None)),
+    regex_line_matcher!(
+        r"dh_installchangelogs: error: (Could not parse timestamp '.*' on line [0-9]+ of .*)\. Please ensure",
+        |m| Ok(Some(Box::new(ChangelogParseError { reason: m.get(1).unwrap().as_str().to_string() })))
+    ),
     regex_line_matcher!(
         r"dh_installchangelogs: copy\((.*), (.*)\): No such file or directory",
         file_not_found
@@ -4011,6 +4015,20 @@ mod tests {
             2,
             Some(MissingDebianBuildDep {
                 dep: "pybuild-plugin-pyproject".to_owned(),
+            }),
+        );
+    }
+
+    #[test]
+    fn test_dh_installchangelogs_invalid_timestamp() {
+        assert_match(
+            vec![
+                "dh_installchangelogs: error: Could not parse timestamp 'Tue, 10 Mar 2026 14:00:00 CET' on line 11 of debian/changelog. Please ensure it follows the policy requirements for a signoff date",
+                "dh_installchangelogs: error: Aborting due to earlier error",
+            ],
+            1,
+            Some(ChangelogParseError {
+                reason: "Could not parse timestamp 'Tue, 10 Mar 2026 14:00:00 CET' on line 11 of debian/changelog".to_owned(),
             }),
         );
     }
