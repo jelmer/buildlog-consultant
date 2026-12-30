@@ -1422,7 +1422,7 @@ lazy_static::lazy_static! {
         ruby_missing_gem
     ),
     regex_line_matcher!(
-        r"[^:]+:[0-9]+:in \`to_specs\': Could not find \'(.*)\' \(([^)]+)\) among [0-9]+ total gem\(s\) \(Gem::MissingSpecError\)",
+        r"[^:]+:[0-9]+:in [\`'][^']+\': Could not find \'(.*)\' \(([^)]+)\) among [0-9]+ total gem\(s\) \(Gem::MissingSpecError\)",
         ruby_missing_gem
     ),
     regex_line_matcher!(
@@ -5389,6 +5389,21 @@ mod tests {
             ],
             1,
             Some(MissingRubyGem{gem:"i18n".to_owned(), version: Some("0.7".to_owned())}),
+        );
+        assert_match(
+            vec![
+                "/usr/lib/ruby/vendor_ruby/rubygems/specification.rb:1467:in `block in activate_dependencies': Could not find 'railties' (>= 8.0.0, < 9) among 104 total gem(s) (Gem::MissingSpecError)"
+            ],
+            1,
+            Some(MissingRubyGem::new("railties".to_owned(), Some("8.0.0".to_owned()))),
+        );
+        // Ruby 3.4 changed the quotes, and added the name of the class.
+        assert_match(
+            vec![
+                "/usr/lib/ruby/vendor_ruby/rubygems/specification.rb:1421:in 'block in Gem::Specification#activate_dependencies': Could not find 'railties' (>= 8.0.0) among 104 total gem(s) (Gem::MissingSpecError)"
+            ],
+            1,
+            Some(MissingRubyGem::new("railties".to_owned(), Some("8.0.0".to_owned()))),
         );
         assert_match(
             vec![
