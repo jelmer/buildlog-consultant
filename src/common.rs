@@ -1712,7 +1712,7 @@ lazy_static::lazy_static! {
         r"configure: error: (.*) is required to build documentation",
         |m| Ok(Some(Box::new(MissingVagueDependency::simple(m.get(1).unwrap().as_str()))))
     ),
-    regex_line_matcher!(r".*:[0-9]+: (.*) does not exist.", file_not_found),
+    regex_line_matcher!(r".*:[0-9]+: (\S+) does not exist\.", file_not_found),
     // uglifyjs
     regex_line_matcher!(r"ERROR: can\'t read file: (.*)", file_not_found),
     regex_line_matcher!(r#"jh_build: Cannot find \(any matches for\) "(.*)" \(tried in .*\)"#, |_| Ok(None)),
@@ -3879,6 +3879,19 @@ mod tests {
             ],
             1,
             Some(UpstartFilePresent { filename: "debian/sddm.upstart".into() }),
+        );
+    }
+
+    #[test]
+    fn test_go_test_message_is_not_a_missing_file() {
+        assert_just_match(
+            vec![
+                "--- FAIL: TestScanDiff (0.00s)",
+                "    scan_test.go:23: Test file does not exist: testdata/sample.diff",
+                "FAIL",
+                "FAIL\ttool/scan\t0.006s",
+            ],
+            1,
         );
     }
 
