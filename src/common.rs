@@ -8,7 +8,7 @@
 
 use crate::lines::Lines;
 use crate::problems::common::*;
-use crate::problems::debian::AptMissingReleaseFile;
+use crate::problems::debian::{AptMissingReleaseFile, ChangelogParseError};
 use crate::r#match::{Error, MatchResult, Matcher, MatcherGroup, RegexLineMatcher};
 use crate::regex_line_matcher;
 use crate::regex_para_matcher;
@@ -64,6 +64,12 @@ fn file_not_found(c: &Captures) -> Result<Option<Box<dyn Problem>>, Error> {
         })));
     }
     Ok(None)
+}
+
+fn hatch_forced_include_missing(c: &Captures) -> Result<Option<Box<dyn Problem>>, Error> {
+    Ok(Some(Box::new(MissingBuildFile {
+        filename: c.get(1).unwrap().as_str().to_string(),
+    })))
 }
 
 fn file_not_found_maybe_executable(p: &str) -> Result<Option<Box<dyn Problem>>, Error> {
@@ -678,7 +684,7 @@ lazy_static::lazy_static! {
                 minimum_version: None,
             })))
         }),
-        regex_line_matcher!(r"^Could not import extension .* \(exception: No module named (.*)\)", |m| {
+        regex_line_matcher!(r"^(?:\s*sphinx\.errors\.ExtensionError: )?Could not import extension .* \(exception: No module named '?([^')]+)'?\)", |m| {
             Ok(Some(Box::new(MissingPythonModule {
                 module: m.get(1).unwrap().as_str().trim().to_string(),
                 python_version: None,
@@ -813,6 +819,7 @@ lazy_static::lazy_static! {
     regex_line_matcher!(r"^npm ERR! sh: [0-9]+: (.*): not found", command_missing),
     regex_line_matcher!(r"^npm ERR! (.*\.ts)\([0-9]+,[0-9]+\): error TS[0-9]+: Cannot find module '(.*)' or its corresponding type declarations.", |m| Ok(Some(Box::new(MissingNodeModule { module: m.get(2).unwrap().as_str().to_string() })))),
     regex_line_matcher!(r"^npm ERR! Error: spawn (.*) ENOENT", command_missing),
+    regex_line_matcher!(r"^npm (?:ERR!|error) code EALLOW(?:GIT|REMOTE)$"),
 
     regex_line_matcher!(
         r"^(\./configure): line \d+: ([A-Z0-9_]+): command not found",
@@ -931,6 +938,7 @@ lazy_static::lazy_static! {
     regex_line_matcher!(".*meson.build:([0-9]+):([0-9]+): ERROR: Program \'(.*)\' not found", |m| Ok(Some(Box::new(MissingCommand { command: m.get(3).unwrap().as_str().to_string() })))),
     regex_line_matcher!(".*meson.build:([0-9]+):([0-9]+): ERROR: Git program not found, .*", |_| Ok(Some(Box::new(MissingCommand { command: "git".to_string() })))),
     regex_line_matcher!(".*meson.build:([0-9]+):([0-9]+): ERROR: C header \'(.*)\' not found", |m| Ok(Some(Box::new(MissingCHeader::new(m.get(3).unwrap().as_str().to_string()))))),
+    regex_line_matcher!(r"^FATAL: Lacking .* development header file <(.+)>$", |m| Ok(Some(Box::new(MissingCHeader::new(m.get(1).unwrap().as_str().to_string()))))),
     regex_line_matcher!(r"^configure: error: (.+\.h) could not be found\. Please set CPPFLAGS\.", |m| Ok(Some(Box::new(MissingCHeader::new(m.get(1).unwrap().as_str().to_string()))))),
     regex_line_matcher!(r".*meson.build:([0-9]+):([0-9]+): ERROR: Unknown compiler\(s\): \['(.*)'\]", |m| Ok(Some(Box::new(MissingCommand { command: m.get(3).unwrap().as_str().to_string() })))),
     regex_line_matcher!(".*meson.build:([0-9]+):([0-9]+): ERROR: Dependency \"(.*)\" not found, tried pkgconfig", |m| Ok(Some(Box::new(MissingPkgConfig::simple(m.get(3).unwrap().as_str().to_string()))))),
@@ -1321,6 +1329,13 @@ lazy_static::lazy_static! {
         })))
     ),
     regex_line_matcher!(
+        r"^E: dh_python3 \S+ Not everything in '([^']+)' was able to be merged into '([^']+)'\.",
+        |m| Ok(Some(Box::new(DhPythonMergeFailure {
+            source: m.get(1).unwrap().as_str().to_string(),
+            target: m.get(2).unwrap().as_str().to_string(),
+        })))
+    ),
+    regex_line_matcher!(
         r"dh: unable to load addon (.*): (.*) did not return a true value at \(eval 11\) line ([0-9]+).",
         |m| Ok(Some(Box::new(DhAddonLoadFailure::new(m.get(1).unwrap().as_str().to_string(), m.get(2).unwrap().as_str().to_string()))))
     ),
@@ -1393,10 +1408,8 @@ lazy_static::lazy_static! {
     // A Python error, but not likely to be actionable. The previous line will have the actual line that failed.
     regex_line_matcher!(r"ImportError: cannot import name (.*)", |_| Ok(None)),
     // Rust ?
-    regex_line_matcher!(r"\s*= note: /usr/bin/ld: cannot find -l([^ ]+): .*", |m| Ok(Some(Box::new(MissingLibrary { library: m.get(1).unwrap().as_str().to_string() })))),
-    regex_line_matcher!(r"\s*= note: /usr/bin/ld: cannot find -l([^ ]+)", |m| Ok(Some(Box::new(MissingLibrary { library: m.get(1).unwrap().as_str().to_string() })))),
-    regex_line_matcher!(r"/usr/bin/ld: cannot find -l([^ ]+): .*", |m| Ok(Some(Box::new(MissingLibrary { library: m.get(1).unwrap().as_str().to_string() })))),
-    regex_line_matcher!(r"/usr/bin/ld: cannot find -l([^ ]+)", |m| Ok(Some(Box::new(MissingLibrary { library: m.get(1).unwrap().as_str().to_string() })))),
+    // The linker may have the name of the architecture or the implementation, e.g. x86_64-linux-gnu-ld.bfd
+    regex_line_matcher!(r"/usr/bin/(?:[^ /:]+-)?ld(?:\.[a-z]+)?: cannot find -l([^ ]+?)(?:: .*)?\s*$", |m| Ok(Some(Box::new(MissingLibrary { library: m.get(1).unwrap().as_str().to_string() })))),
     regex_line_matcher!(
         r"Could not find gem \'([^ ]+) \(([^)]+)\)\', which is required by gem.*",
         ruby_missing_gem
@@ -1410,7 +1423,7 @@ lazy_static::lazy_static! {
         ruby_missing_gem
     ),
     regex_line_matcher!(
-        r"[^:]+:[0-9]+:in \`to_specs\': Could not find \'(.*)\' \(([^)]+)\) among [0-9]+ total gem\(s\) \(Gem::MissingSpecError\)",
+        r"[^:]+:[0-9]+:in [\`'][^']+\': Could not find \'(.*)\' \(([^)]+)\) among [0-9]+ total gem\(s\) \(Gem::MissingSpecError\)",
         ruby_missing_gem
     ),
     regex_line_matcher!(
@@ -1711,7 +1724,7 @@ lazy_static::lazy_static! {
         r"configure: error: (.*) is required to build documentation",
         |m| Ok(Some(Box::new(MissingVagueDependency::simple(m.get(1).unwrap().as_str()))))
     ),
-    regex_line_matcher!(r".*:[0-9]+: (.*) does not exist.", file_not_found),
+    regex_line_matcher!(r".*:[0-9]+: (\S+) does not exist\.", file_not_found),
     // uglifyjs
     regex_line_matcher!(r"ERROR: can\'t read file: (.*)", file_not_found),
     regex_line_matcher!(r#"jh_build: Cannot find \(any matches for\) "(.*)" \(tried in .*\)"#, |_| Ok(None)),
@@ -1763,6 +1776,10 @@ lazy_static::lazy_static! {
     // help2man
     regex_line_matcher!(r"Addendum (.*) does NOT apply to (.*) \(translation discarded\).", |_| Ok(None)),
     regex_line_matcher!(
+        r"dh_installchangelogs: error: (Could not parse timestamp '.*' on line [0-9]+ of .*)\. Please ensure",
+        |m| Ok(Some(Box::new(ChangelogParseError { reason: m.get(1).unwrap().as_str().to_string() })))
+    ),
+    regex_line_matcher!(
         r"dh_installchangelogs: copy\((.*), (.*)\): No such file or directory",
         file_not_found
     ),
@@ -1779,6 +1796,11 @@ lazy_static::lazy_static! {
     regex_line_matcher!(
         r#"E OSError: No command "(.*)" found on host .*"#,
         command_missing
+    ),
+    // hatchling
+    regex_line_matcher!(
+        r"^FileNotFoundError: Forced include not found: (?:/<<PKGBUILDDIR>>/|/build/[^/]+/[^/]+/)?(.*)$",
+        hatch_forced_include_missing
     ),
     // PHPUnit
     regex_line_matcher!(r#"Cannot open file "(.*)"."#, file_not_found),
@@ -2320,6 +2342,9 @@ lazy_static::lazy_static! {
         r"go: cannot find main module, but found Gopkg.lock in (.*)",
         |_| Ok(Some(Box::new(MissingGoModFile)))
     ),
+    regex_line_matcher!(r"^go: inconsistent vendoring in .*:$"),
+    regex_line_matcher!(r#"^The project was not configured: run "waf configure" first!"#),
+    regex_line_matcher!(r"^[^:]+:[0-9]+: \*\*\* recipe commences before first target\.  Stop\."),
     regex_line_matcher!(r"go: updates to go.mod needed; to update it:", |_| Ok(Some(Box::new(OutdatedGoModFile)))),
     regex_line_matcher!(r": fatal error: Killed signal terminated program (\S+)", out_of_memory),
     regex_line_matcher!(r": internal compiler error: Killed \(program (\S+)\)", out_of_memory),
@@ -2373,6 +2398,10 @@ lazy_static::lazy_static! {
     regex_line_matcher!(
         r"Couldn\'t find version control data \(git/hg/bzr/svn supported\)",
         |_m| Ok(Some(Box::new(VcsControlDirectoryNeeded::new(vec!["git", "hg", "bzr", "svn"]))))
+    ),
+    regex_line_matcher!(
+        r"RuntimeError: Support for the (.*) command was removed in Setuptools [0-9]+",
+        |m| Ok(Some(Box::new(MissingSetupPyCommand { command: m.get(1).unwrap().as_str().to_string() })))
     ),
     regex_line_matcher!(
         r"RuntimeError: Unable to determine package version. No local Git clone detected, and no version file found at .*",
@@ -3331,11 +3360,11 @@ lazy_static::lazy_static! {
     secondary_matcher!(
     r".*[.]+FAILED .*"),
     secondary_matcher!(
-    r"FAIL: (.*)"),
+    r"(?<!X)FAIL: (.*)"),
     secondary_matcher!(
     r"FAIL\!  : (.*)"),
     secondary_matcher!(
-    r"\s*FAIL (.*) \(.*\)"),
+    r"\s*(?<!X)FAIL (.*) \(.*\)"),
     secondary_matcher!(
     r"FAIL\s+(.*) \[.*\] ?"),
     secondary_matcher!(
@@ -3874,6 +3903,19 @@ mod tests {
     }
 
     #[test]
+    fn test_go_test_message_is_not_a_missing_file() {
+        assert_just_match(
+            vec![
+                "--- FAIL: TestScanDiff (0.00s)",
+                "    scan_test.go:23: Test file does not exist: testdata/sample.diff",
+                "FAIL",
+                "FAIL\ttool/scan\t0.006s",
+            ],
+            1,
+        );
+    }
+
+    #[test]
     fn test_missing_go_mod_file() {
         assert_match(
             vec![
@@ -4012,12 +4054,45 @@ mod tests {
     }
 
     #[test]
+    fn test_dh_installchangelogs_invalid_timestamp() {
+        assert_match(
+            vec![
+                "dh_installchangelogs: error: Could not parse timestamp 'Tue, 10 Mar 2026 14:00:00 CET' on line 11 of debian/changelog. Please ensure it follows the policy requirements for a signoff date",
+                "dh_installchangelogs: error: Aborting due to earlier error",
+            ],
+            1,
+            Some(ChangelogParseError {
+                reason: "Could not parse timestamp 'Tue, 10 Mar 2026 14:00:00 CET' on line 11 of debian/changelog".to_owned(),
+            }),
+        );
+    }
+
+    #[test]
     fn test_libtoolize_missing_file() {
         assert_match(
             vec!["libtoolize:   error: '/usr/share/aclocal/ltdl.m4' does not exist."],
             1,
             Some(MissingFile::new("/usr/share/aclocal/ltdl.m4".into())),
         );
+    }
+
+    #[test]
+    fn test_hatch_forced_include() {
+        for path in [
+            "/<<PKGBUILDDIR>>/netbox/project-static/docs",
+            "/build/reproducible-path/python-netbox-4.7.8/netbox/project-static/docs",
+            "netbox/project-static/docs",
+        ] {
+            assert_match(
+                vec![&format!(
+                    "FileNotFoundError: Forced include not found: {path}"
+                )],
+                1,
+                Some(MissingBuildFile::new(
+                    "netbox/project-static/docs".to_owned(),
+                )),
+            );
+        }
     }
 
     #[test]
@@ -4833,6 +4908,24 @@ mod tests {
     }
 
     #[test]
+    fn test_dh_python_merge_failure() {
+        assert_match(
+            vec![
+                "E: dh_python3 fs:184: Not everything in 'debian/python3-foo/usr/lib/python3.14/dist-packages/foo-1.0.dist-info' was able to be merged into 'debian/python3-foo/usr/lib/python3/dist-packages/foo-1.0.dist-info'.",
+                "I: dh_python3 fs:191: Remaining files: debian/python3-foo/usr/lib/python3.14/dist-packages/foo-1.0.dist-info/top_level.txt",
+                "make: *** [debian/rules:10: binary] Error 1",
+            ],
+            1,
+            Some(DhPythonMergeFailure {
+                source: "debian/python3-foo/usr/lib/python3.14/dist-packages/foo-1.0.dist-info"
+                    .to_owned(),
+                target: "debian/python3-foo/usr/lib/python3/dist-packages/foo-1.0.dist-info"
+                    .to_owned(),
+            }),
+        );
+    }
+
+    #[test]
     fn test_missing_xml_entity() {
         assert_match(
             vec![
@@ -4867,6 +4960,20 @@ mod tests {
 
     #[test]
     fn test_missing_library() {
+        assert_match(
+            vec!["/usr/bin/x86_64-linux-gnu-ld.bfd: cannot find -lcurl: No such file or directory"],
+            1,
+            Some(MissingLibrary {
+                library: "curl".to_owned(),
+            }),
+        );
+        assert_match(
+            vec!["  = note: /usr/bin/x86_64-linux-gnu-ld.bfd: cannot find -lcurl: No such file or directory"],
+            1,
+            Some(MissingLibrary {
+                library: "curl".to_owned(),
+            }),
+        );
         assert_match(
             vec!["/usr/bin/ld: cannot find -lpthreads"],
             1,
@@ -5286,6 +5393,21 @@ mod tests {
             ],
             1,
             Some(MissingRubyGem{gem:"i18n".to_owned(), version: Some("0.7".to_owned())}),
+        );
+        assert_match(
+            vec![
+                "/usr/lib/ruby/vendor_ruby/rubygems/specification.rb:1467:in `block in activate_dependencies': Could not find 'railties' (>= 8.0.0, < 9) among 104 total gem(s) (Gem::MissingSpecError)"
+            ],
+            1,
+            Some(MissingRubyGem::new("railties".to_owned(), Some("8.0.0".to_owned()))),
+        );
+        // Ruby 3.4 changed the quotes, and added the name of the class.
+        assert_match(
+            vec![
+                "/usr/lib/ruby/vendor_ruby/rubygems/specification.rb:1421:in 'block in Gem::Specification#activate_dependencies': Could not find 'railties' (>= 8.0.0) among 104 total gem(s) (Gem::MissingSpecError)"
+            ],
+            1,
+            Some(MissingRubyGem::new("railties".to_owned(), Some("8.0.0".to_owned()))),
         );
         assert_match(
             vec![
@@ -6052,6 +6174,17 @@ error: invalid command 'test'
     }
 
     #[test]
+    fn test_setup_py_test_command_removed() {
+        assert_match(
+            vec!["RuntimeError: Support for the test command was removed in Setuptools 72"],
+            1,
+            Some(MissingSetupPyCommand {
+                command: "test".to_owned(),
+            }),
+        );
+    }
+
+    #[test]
     fn test_setup_py_command_no_usage_near_start() {
         let lines = vec!["running build\n", "error: invalid command 'foo'\n"];
         let result = SetupPyCommandMissingMatcher
@@ -6076,6 +6209,21 @@ error: invalid command 'test'
             Some(&MissingSetupPyCommand {
                 command: "foo".to_owned()
             } as &dyn Problem)
+        );
+    }
+
+    #[test]
+    fn test_lacking_development_header_file() {
+        assert_match(
+            vec![
+                "FATAL: Lacking libburn development header file <libburn/libburn.h>",
+                "HINT: You first have to install libburn before you can build libisoburn",
+                "ABORT: Lacking mandatory prerequisites",
+            ],
+            1,
+            Some(MissingCHeader {
+                header: "libburn/libburn.h".to_owned(),
+            }),
         );
     }
 
@@ -6216,6 +6364,17 @@ error: invalid command 'test'
         );
         assert_match(
             vec![
+                "    sphinx.errors.ExtensionError: Could not import extension sphinx_copybutton (exception: No module named 'sphinx_copybutton')"
+            ],
+            1,
+            Some(MissingPythonModule {
+                module: "sphinx_copybutton".to_owned(),
+                python_version: None,
+                minimum_version: None,
+            }),
+        );
+        assert_match(
+            vec![
                 "Could not import extension sphinx.ext.pngmath (exception: No module named pngmath)"
             ],
             1,
@@ -6273,6 +6432,25 @@ error: invalid command 'test'
             2,
             Some(MissingCargoCrate::simple("gizmo-core".to_owned())),
         );
+    }
+
+    #[test]
+    fn test_error_before_make() {
+        for line in [
+            "npm error code EALLOWGIT",
+            "npm error code EALLOWREMOTE",
+            "debian/rules:11: *** recipe commences before first target.  Stop.",
+            "go: inconsistent vendoring in /build/reproducible-path/foo-1.0:",
+            "The project was not configured: run \"waf configure\" first!",
+        ] {
+            assert_just_match(
+                vec![
+                    line,
+                    "make[1]: *** [debian/rules:18: override_dh_auto_install] Error 1",
+                ],
+                1,
+            );
+        }
     }
 
     #[test]
@@ -6900,6 +7078,19 @@ Call Stack (most recent call first):
             ]
         );
         assert_eq!(cfm.version.as_deref(), Some("6.2.0"));
+    }
+
+    #[test]
+    fn test_expected_failure_is_not_reported() {
+        assert_just_match(
+            vec![
+                "XFAIL: udf_test",
+                "XFAIL luks1_test (exit status: 99)",
+                "FAIL: grub_cmd_sleep",
+                "make[3]: *** [Makefile:14167: check] Error 2",
+            ],
+            3,
+        );
     }
 
     #[test]
