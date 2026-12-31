@@ -411,7 +411,17 @@ lazy_static::lazy_static! {
     static ref VIGNETTE_LINE_MATCHERS: MatcherGroup = MatcherGroup::new(vec![
         regex_line_matcher!(r"^([^ ]+) is not available", |m| Ok(Some(Box::new(MissingVagueDependency::simple(m.get(1).unwrap().as_str()))))),
         regex_line_matcher!(r"^The package `(.*)` is required\.", |m| Ok(Some(Box::new(MissingRPackage::simple(m.get(1).unwrap().as_str()))))),
-        regex_line_matcher!(r"^Package '(.*)' required.*", |m| Ok(Some(Box::new(MissingRPackage::simple(m.get(1).unwrap().as_str()))))),
+        regex_line_matcher!(r"^there is no package called [‘'](.*)[’']", |m| Ok(Some(Box::new(MissingRPackage::simple(m.get(1).unwrap().as_str()))))),
+        // Reported by rlang::check_installed()
+        regex_line_matcher!(
+            r#"^The packages? "([^"]+)"(?: \(>= ([^)]+)\))?.* (?:is|are) required"#,
+            |m| Ok(Some(Box::new(MissingRPackage {
+                package: m.get(1).unwrap().as_str().to_string(),
+                minimum_version: m.get(2).map(|v| v.as_str().to_string()),
+            })))
+        ),
+        regex_line_matcher!(r"^Quarto binary is required to build Quarto vignettes", |_| Ok(Some(Box::new(MissingCommand { command: "quarto".to_string() })))),
+        regex_line_matcher!(r"^Package '([^']+)' (?:is )?required", |m| Ok(Some(Box::new(MissingRPackage::simple(m.get(1).unwrap().as_str()))))),
         regex_line_matcher!(r"^The '(.*)' package must be installed.*", |m| Ok(Some(Box::new(MissingRPackage::simple(m.get(1).unwrap().as_str()))))),
     ]);
 }
@@ -1352,7 +1362,11 @@ lazy_static::lazy_static! {
         r_missing_package
     ),
     regex_line_matcher!(r"Error in .* : there is no package called \'(.*)\'", r_missing_package),
-    regex_line_matcher!(r"there is no package called \'(.*)\'", r_missing_package),
+    regex_line_matcher!(r"there is no package called [‘'](.*)[’']", r_missing_package),
+    regex_line_matcher!(
+        r"Error: package [‘'](.*)[’'] required by [‘'](.*)[’'] could not be found",
+        |m| Ok(Some(Box::new(MissingRPackage::simple(m.get(1).unwrap().as_str()))))
+    ),
     regex_line_matcher!(
         r"  namespace ‘(.*)’ ([^ ]+) is being loaded, but >= ([^ ]+) is required",
         |m| Ok(Some(Box::new(MissingRPackage{ package: m.get(1).unwrap().as_str().to_string(), minimum_version: Some(m.get(3).unwrap().as_str().to_string())})))
@@ -3879,6 +3893,73 @@ mod tests {
             ],
             2,
             Some(MissingVagueDependency::simple("pdflatex")),
+        );
+    }
+
+    #[test]
+    fn test_vignette_missing_r_package() {
+        let missing = |package: &str, minimum_version: Option<&str>| MissingRPackage {
+            package: package.to_string(),
+            minimum_version: minimum_version.map(|v| v.to_string()),
+        };
+        for (line, expected) in [
+            (
+                "there is no package called \u{2018}prettydoc\u{2019}",
+                missing("prettydoc", None),
+            ),
+            (
+                "there is no package called 'prettydoc'",
+                missing("prettydoc", None),
+            ),
+            (
+                "Package 'plotly' is required for this function. Install it with: install.packages('plotly')",
+                missing("plotly", None),
+            ),
+            (
+                "Package 'plotly' required but not installed",
+                missing("plotly", None),
+            ),
+            (
+                "The packages \"duckdb\" and \"CDMConnector\" are required.",
+                missing("duckdb", None),
+            ),
+            (
+                "The package \"ggrastr\" (>= 1.0.1) is required to rasterise points.",
+                missing("ggrastr", Some("1.0.1")),
+            ),
+        ] {
+            assert_match(
+                vec![
+                    "Error: processing vignette 'event.Rmd' failed with diagnostics:",
+                    line,
+                ],
+                2,
+                Some(expected),
+            );
+        }
+    }
+
+    #[test]
+    fn test_vignette_missing_quarto() {
+        assert_match(
+            vec![
+                "Error: processing vignette 'ggtangle.qmd' failed with diagnostics:",
+                "Quarto binary is required to build Quarto vignettes but is not",
+                "available.",
+            ],
+            2,
+            Some(MissingCommand {
+                command: "quarto".to_string(),
+            }),
+        );
+    }
+
+    #[test]
+    fn test_r_package_required_by() {
+        assert_match(
+            vec!["Error: package \u{2018}marray\u{2019} required by \u{2018}CGHbase\u{2019} could not be found"],
+            1,
+            Some(MissingRPackage::simple("marray")),
         );
     }
 
