@@ -819,6 +819,7 @@ lazy_static::lazy_static! {
     regex_line_matcher!(r"^npm ERR! sh: [0-9]+: (.*): not found", command_missing),
     regex_line_matcher!(r"^npm ERR! (.*\.ts)\([0-9]+,[0-9]+\): error TS[0-9]+: Cannot find module '(.*)' or its corresponding type declarations.", |m| Ok(Some(Box::new(MissingNodeModule { module: m.get(2).unwrap().as_str().to_string() })))),
     regex_line_matcher!(r"^npm ERR! Error: spawn (.*) ENOENT", command_missing),
+    regex_line_matcher!(r"^npm (?:ERR!|error) code EALLOW(?:GIT|REMOTE)$"),
 
     regex_line_matcher!(
         r"^(\./configure): line \d+: ([A-Z0-9_]+): command not found",
@@ -2341,6 +2342,9 @@ lazy_static::lazy_static! {
         r"go: cannot find main module, but found Gopkg.lock in (.*)",
         |_| Ok(Some(Box::new(MissingGoModFile)))
     ),
+    regex_line_matcher!(r"^go: inconsistent vendoring in .*:$"),
+    regex_line_matcher!(r#"^The project was not configured: run "waf configure" first!"#),
+    regex_line_matcher!(r"^[^:]+:[0-9]+: \*\*\* recipe commences before first target\.  Stop\."),
     regex_line_matcher!(r"go: updates to go.mod needed; to update it:", |_| Ok(Some(Box::new(OutdatedGoModFile)))),
     regex_line_matcher!(r": fatal error: Killed signal terminated program (\S+)", out_of_memory),
     regex_line_matcher!(r": internal compiler error: Killed \(program (\S+)\)", out_of_memory),
@@ -6428,6 +6432,25 @@ error: invalid command 'test'
             2,
             Some(MissingCargoCrate::simple("gizmo-core".to_owned())),
         );
+    }
+
+    #[test]
+    fn test_error_before_make() {
+        for line in [
+            "npm error code EALLOWGIT",
+            "npm error code EALLOWREMOTE",
+            "debian/rules:11: *** recipe commences before first target.  Stop.",
+            "go: inconsistent vendoring in /build/reproducible-path/foo-1.0:",
+            "The project was not configured: run \"waf configure\" first!",
+        ] {
+            assert_just_match(
+                vec![
+                    line,
+                    "make[1]: *** [debian/rules:18: override_dh_auto_install] Error 1",
+                ],
+                1,
+            );
+        }
     }
 
     #[test]
