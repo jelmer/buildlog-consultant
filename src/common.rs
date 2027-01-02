@@ -423,6 +423,11 @@ lazy_static::lazy_static! {
         regex_line_matcher!(r"^Quarto binary is required to build Quarto vignettes", |_| Ok(Some(Box::new(MissingCommand { command: "quarto".to_string() })))),
         regex_line_matcher!(r"^Package '([^']+)' (?:is )?required", |m| Ok(Some(Box::new(MissingRPackage::simple(m.get(1).unwrap().as_str()))))),
         regex_line_matcher!(r"^The '(.*)' package must be installed.*", |m| Ok(Some(Box::new(MissingRPackage::simple(m.get(1).unwrap().as_str()))))),
+        regex_line_matcher!(r"^Please install the '([^']+)' package", |m| Ok(Some(Box::new(MissingRPackage::simple(m.get(1).unwrap().as_str()))))),
+        regex_line_matcher!(r"^Required packages are missing: ([^ ,]+)", |m| Ok(Some(Box::new(MissingRPackage::simple(m.get(1).unwrap().as_str()))))),
+        regex_line_matcher!(r"^This function requires? ([^ ]+) installed", |m| Ok(Some(Box::new(MissingRPackage::simple(m.get(1).unwrap().as_str()))))),
+        regex_line_matcher!(r"^The following packages need to be installed for this feature to work: '([^']+)'", |m| Ok(Some(Box::new(MissingRPackage::simple(m.get(1).unwrap().as_str()))))),
+        regex_line_matcher!(r"^unable to load required package '([^']+)'", |m| Ok(Some(Box::new(MissingRPackage::simple(m.get(1).unwrap().as_str()))))),
     ]);
 }
 
@@ -3926,6 +3931,26 @@ mod tests {
             (
                 "The package \"ggrastr\" (>= 1.0.1) is required to rasterise points.",
                 missing("ggrastr", Some("1.0.1")),
+            ),
+            (
+                "Please install the 'ontologyIndex' package to use 'getOntology'",
+                missing("ontologyIndex", None),
+            ),
+            (
+                "Required packages are missing: randomForest",
+                missing("randomForest", None),
+            ),
+            (
+                "This function require limma installed.",
+                missing("limma", None),
+            ),
+            (
+                "The following packages need to be installed for this feature to work: 'ggpubr'",
+                missing("ggpubr", None),
+            ),
+            (
+                "unable to load required package 'SeuratObject'",
+                missing("SeuratObject", None),
             ),
         ] {
             assert_match(
