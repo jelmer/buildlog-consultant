@@ -40,10 +40,12 @@ pub fn find_brz_build_error(lines: &[&str]) -> Result<Option<BrzError>, Error> {
             //   In watchfile debian/watch, reading webpage\n  ... failed: ...
             // won't match.
             let mut rest = vec![suffix.trim_end_matches('\n').to_string()];
+            // brz passes on the output of uscan, which isn't always indented.
+            let from_uscan = suffix.starts_with("UScan failed to run: ");
             rest.extend(
                 lines[i + 1..]
                     .iter()
-                    .filter(|n| n.starts_with(" "))
+                    .filter(|n| from_uscan || n.starts_with(" "))
                     .map(|n| n.trim_end_matches('\n').to_string()),
             );
             let reflowed = rest.join("\n");
@@ -153,6 +155,7 @@ lazy_static::lazy_static! {
         regex_line_matcher!("Unknown mercurial extra fields in (.*): b'(.*)'.", |m, _| Ok(Some(Box::new(UnknownMercurialExtraFields { field: m.get(2).unwrap().as_str().to_string() })))),
         regex_line_matcher!("UScan failed to run: In watchfile (.*), reading webpage (.*) failed: 429 too many requests\\.", |m, _| Ok(Some(Box::new(UScanTooManyRequests { reason: m.get(2).unwrap().as_str().to_string() })))),
         regex_line_matcher!("UScan failed to run: OpenPGP signature did not verify..", |_, _| Ok(Some(Box::new(UpstreamPGPSignatureVerificationFailed)))),
+        regex_line_matcher!(r"(?s)UScan failed to run: .*No acceptable signatures found", |_, _| Ok(Some(Box::new(UpstreamPGPSignatureVerificationFailed)))),
         regex_line_matcher!(r"Inconsistency between source format and version: version (?:(\S+) )?is( not)? native, format (?:'([^']*)' )?is( not)? native\.",
         |m, _| {
             let version_string = m
@@ -181,7 +184,7 @@ lazy_static::lazy_static! {
         // version. ~24 of the 80 `unidentified` runs in
         // janitor.debian.net's lintian-fixes pipeline matched this.
         regex_line_matcher!(
-            r"UScan failed to run: Newest version of (.*) on remote site is (.*), specified download version is (.*)\.",
+            r"UScan failed to run: Newest version of (.*) on remote site is (.*), specified download version is (.*)\.$",
             |m, _| Ok(Some(Box::new(UScanRemoteVersionMismatch{
                 package: m.get(1).unwrap().as_str().to_string(),
                 remote_version: m.get(2).unwrap().as_str().to_string(),
@@ -446,6 +449,40 @@ mod tests {
         assert_eq!(
             line,
             "uscan: td1.8.11 latest is 1.8.0+git20260425.8fc2344, wanted 1.8.11~git20230202.3179d35"
+        );
+    }
+
+    #[test]
+    fn test_brz_error_uscan_no_acceptable_signatures() {
+        let lines = vec![
+            "Using uscan to look for the upstream tarball.\n",
+            "brz: ERROR: UScan failed to run: Newest version of kscreenlocker on remote site is 6.8.4, specified download version is 6.8.4\n",
+            "Code 3: No acceptable signatures found (\"gosop verify\")\n",
+            "uscan: error: sopv verify kscreenlocker-6.8.4.tar.xz.sig debian/upstream/signing-key.asc subprocess failed with exit status 3.\n",
+        ];
+        assert_eq!(
+            find_brz_build_error(&lines).unwrap().unwrap(),
+            (
+                Some(Box::new(UpstreamPGPSignatureVerificationFailed) as Box<dyn Problem>),
+                "Upstream PGP signature verification failed".to_string()
+            )
+        );
+    }
+
+    #[test]
+    fn test_brz_error_uscan_newest_version_then_other_error() {
+        let error = "UScan failed to run: Newest version of sonnet on remote site is 5.116.0, specified download version is 5.116.0\nuscan: error: mk-origtargz failed.";
+        assert_eq!(
+            parse_brz_error(error, &[]).unwrap(),
+            (
+                Some(Box::new(UScanError {
+                    reason: error
+                        .strip_prefix("UScan failed to run: ")
+                        .unwrap()
+                        .to_string(),
+                }) as Box<dyn Problem>),
+                error.to_string()
+            )
         );
     }
 
