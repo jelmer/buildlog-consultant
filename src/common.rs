@@ -2976,7 +2976,14 @@ lazy_static::lazy_static! {
         ),
         regex_para_matcher!(
             r#"No CMAKE_(.*)_COMPILER could be found.\n\nTell CMake where to find the compiler by setting either\sthe\senvironment\svariable\s"(.*)"\sor\sthe\sCMake\scache\sentry\sCMAKE_(.*)_COMPILER\sto\sthe\sfull\spath\sto\sthe\scompiler,\sor\sto\sthe\scompiler\sname\sif\sit\sis\sin\sthe\sPATH.\n"#,
-            |m| Ok(Some(Box::new(MissingCommand { command: m.get(1).unwrap().as_str().to_lowercase() })))
+            |m| {
+                let command = match m.get(1).unwrap().as_str() {
+                    "C" => "cc".to_string(),
+                    "CXX" => "c++".to_string(),
+                    language => language.to_lowercase(),
+                };
+                Ok(Some(Box::new(MissingCommand { command })))
+            }
         ),
         regex_para_matcher!(r#"file INSTALL cannot find\s"(.*)".\n"#, |m| Ok(Some(Box::new(MissingFile::new(m.get(1).unwrap().as_str().into()))))),
         regex_para_matcher!(
@@ -3209,6 +3216,29 @@ fn extract_cmake_error_lines<'a>(lines: &'a [&'a str], i: usize) -> (Vec<usize>,
     (linenos, dedented_string)
 }
 
+/// Find the first missing package in the summary that feature_summary() prints
+/// before its error.
+fn cmake_feature_summary_missing(lines: &[&str], offset: usize) -> Option<MissingCMakeConfig> {
+    lines[..offset]
+        .iter()
+        .rev()
+        .map(|line| line.trim_end())
+        .skip_while(|line| line.is_empty())
+        // Packages can have a purpose, on indented lines below them.
+        .take_while(|line| line.starts_with(" * ") || line.starts_with("   "))
+        .filter_map(|line| {
+            let (_, name, version) = regex_captures!(
+                r"^ \* ([^ ,]+)(?: \(required version >= ([^)]+)\))?(?:,|$)",
+                line
+            )?;
+            Some(MissingCMakeConfig {
+                name: name.to_string(),
+                version: (!version.is_empty()).then(|| version.to_string()),
+            })
+        })
+        .last()
+}
+
 impl Matcher for CMakeErrorMatcher {
     fn extract_from_lines(&self, lines: &[&str], offset: usize) -> MatchResult {
         if !regex_is_match!(
@@ -3236,6 +3266,11 @@ impl Matcher for CMakeErrorMatcher {
             {
                 return Ok(Some(Failure::new(r#match, problem)));
             }
+        }
+        if error_string.starts_with("feature_summary() Error: REQUIRED package(s) are missing") {
+            let problem = cmake_feature_summary_missing(lines, offset)
+                .map(|problem| Box::new(problem) as Box<dyn Problem>);
+            return Ok(Some(Failure::new(r#match, problem)));
         }
         Ok(Some(Failure::new(r#match, None)))
     }
@@ -7031,6 +7066,77 @@ dh_auto_configure: cd obj-x86_64-linux-gnu && cmake with args
                 version: None,
             })),
         );
+    }
+
+    #[test]
+    fn test_cmake_feature_summary() {
+        let error = [
+            "CMake Error at /usr/share/cmake-4.5/Modules/FeatureSummary.cmake:869 (message):\n",
+            "  feature_summary() Error: REQUIRED package(s) are missing, aborting CMake\n",
+            "  run.\n",
+            "Call Stack (most recent call first):\n",
+            "  CMakeLists.txt:9 (feature_summary)\n",
+        ];
+        for (packages, expected) in [
+            (
+                vec![" * ECM (required version >= 6.33.0), Extra CMake Modules., <https://commits.kde.org/extra-cmake-modules>\n"],
+                Some(("ECM", Some("6.33.0"))),
+            ),
+            (
+                vec![
+                    " * Wayland, Wayland libraries, <https://wayland.freedesktop.org>\n",
+                    "   Required for building the Wayland backend\n",
+                    " * Qt6Core\n",
+                ],
+                Some(("Wayland", None)),
+            ),
+            (vec![], None),
+        ] {
+            let mut lines = vec!["-- Configuring\n", "-- \n"];
+            lines.extend(&packages);
+            lines.push("\n");
+            lines.extend(error);
+            let offset = packages.len() + 3;
+            let (m, problem) = Failure::split(super::match_lines(&lines, offset).unwrap());
+            assert_eq!(
+                m.unwrap().linenos(),
+                vec![offset + 1, offset + 2, offset + 3]
+            );
+            assert_eq!(
+                problem.map(|p| p
+                    .as_any()
+                    .downcast_ref::<MissingCMakeConfig>()
+                    .unwrap()
+                    .clone()),
+                expected.map(|(name, version)| MissingCMakeConfig {
+                    name: name.to_string(),
+                    version: version.map(|v| v.to_string()),
+                })
+            );
+        }
+    }
+
+    #[test]
+    fn test_cmake_missing_compiler() {
+        for (language, variable, command) in [("C", "CC", "cc"), ("CXX", "CXX", "c++")] {
+            let lines = [
+                "CMake Error at CMakeLists.txt:20 (project):\n".to_string(),
+                format!("  No CMAKE_{language}_COMPILER could be found.\n"),
+                "\n".to_string(),
+                "  Tell CMake where to find the compiler by setting either the environment\n"
+                    .to_string(),
+                format!("  variable \"{variable}\" or the CMake cache entry CMAKE_{language}_COMPILER to the full path\n"),
+                "  to the compiler, or to the compiler name if it is in the PATH.\n".to_string(),
+            ];
+            let lines: Vec<&str> = lines.iter().map(|line| line.as_str()).collect();
+            let (_, problem) = Failure::split(super::match_lines(&lines, 0).unwrap());
+            assert_eq!(
+                problem.unwrap().as_any().downcast_ref::<MissingCommand>(),
+                Some(&MissingCommand {
+                    command: command.to_string()
+                })
+            );
+        }
     }
 
     #[test]
